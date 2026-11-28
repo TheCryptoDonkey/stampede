@@ -15,6 +15,7 @@ use crate::transport::{LinkPath, LoopClock, LoopbackConfig, LoopbackHub};
 use crate::view::RaceDriver;
 
 mod jitter;
+mod net_recording;
 
 // A registry observer needs its own process: locking observers together still
 // races other tests that install custom tracks.

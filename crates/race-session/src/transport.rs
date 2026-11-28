@@ -63,6 +63,30 @@ pub enum ClientNetEvent {
     Disconnected { host_left: bool, reason: String },
 }
 
+/// A link's statistics as the transport has them now. A plain copy of what
+/// Fray reports (`fray_net::LinkStats`), so the traits do not need the network
+/// crate. See `netreport`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinkStats {
+    /// Smoothed round trip, microseconds.
+    pub rtt_us: u32,
+    pub cwnd_bytes: u64,
+    pub congestion_events: u64,
+    pub sent_packets: u64,
+    /// Packets this end sent and judged lost.
+    pub lost_packets: u64,
+    pub bytes_sent: u64,
+    pub bytes_received: u64,
+    pub mtu: u16,
+    pub max_lossy_len: u16,
+    pub lossy_sent: u64,
+    pub lossy_received: u64,
+    pub lossy_send_queue_bytes: u32,
+    pub lossy_send_overflows: u64,
+    pub lossy_send_refused: u64,
+    pub lossy_inbound_dropped: u64,
+}
+
 /// The host side of a match's links. Non-blocking.
 pub trait HostTransport: Send {
     fn poll(&mut self) -> Option<HostNetEvent>;
@@ -97,6 +121,11 @@ pub trait ClientTransport: Send {
     fn send_reliable(&mut self, bytes: Vec<u8>);
     fn send_lossy(&mut self, bytes: Vec<u8>);
     fn rtt_ms(&self) -> Option<u32>;
+    /// The link's statistics, for transports that keep them (QUIC). `None` for
+    /// the rest, and once the link has closed.
+    fn link_stats(&self) -> Option<LinkStats> {
+        None
+    }
     /// Leave.
     fn close(&mut self);
 }

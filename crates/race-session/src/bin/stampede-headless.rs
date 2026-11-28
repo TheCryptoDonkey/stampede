@@ -26,6 +26,8 @@ use serde_json::json;
 mod invites;
 #[path = "stampede-headless/keep.rs"]
 mod keep;
+#[path = "stampede-headless/net_report.rs"]
+mod net_report;
 #[path = "stampede-headless/owner.rs"]
 mod owner;
 #[path = "stampede-headless/status.rs"]
@@ -72,7 +74,8 @@ struct Args {
     help: bool,
 }
 
-const HELP: &str = "stampede-headless --bench [--bots 8] [--rooms N] [--seconds 60] [--seed 42] [--laps 3]
+const HELP: &str = "stampede-headless net-report --test-identity (--addr IP:PORT --token TOKEN | --code CODE) [--seconds 300]   (see net-report --help)
+stampede-headless --bench [--bots 8] [--rooms N] [--seconds 60] [--seed 42] [--laps 3]
 stampede-headless --smoke [--players 8]
 stampede-headless --lan --test-identity [--name NAME] [--players N] [--bots N] [--seconds 60] [--lan-port PORT]
 stampede-headless --online --test-identity [--data-dir DIR] [--relay wss://URL]... [--quic-port PORT] [--advertise IP:PORT]... [--advertise-only] [--status ADDR:PORT [--status-host NAME]] [--name NAME] [--players N] [--bots N] [--seconds 0] [--lan-port PORT]
@@ -1552,6 +1555,21 @@ fn migration_host(args: &Args) -> Result<(), String> {
 }
 
 fn main() {
+    // `net-report` is a subcommand with its own options; the rest keep the flag syntax.
+    if std::env::args().nth(1).as_deref() == Some("net-report") {
+        let result = net_report::parse(std::env::args().skip(2)).and_then(|options| match options {
+            Some(options) => net_report::run(options),
+            None => {
+                println!("{}", net_report::HELP);
+                Ok(())
+            }
+        });
+        if let Err(error) = result {
+            eprintln!("stampede-headless: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let result = args().and_then(|args| match args.mode {
         Mode::Bench => bench(&args),
         Mode::Migration => migration_host(&args),
