@@ -60,10 +60,28 @@ pub fn render_quality(q: Quality) -> race_render::Quality {
     }
 }
 
-/// The tier the stage draws at: the setting, capped by the frame-time governor.
-pub fn drawn_quality() -> race_render::Quality {
-    let wanted = QUALITY.with(|c| c.get());
+/// The tier the stage draws at: the setting (or the diag override), capped by the
+/// frame-time governor unless that is switched off. As `draw` works it out.
+fn drawn_quality() -> race_render::Quality {
+    let diag = diag_poll();
+    let wanted = match diag.and_then(|d| d.1) {
+        Some(t) => from_level(t),
+        None => QUALITY.with(|c| c.get()),
+    };
+    if diag.is_some_and(|d| d.2) {
+        return wanted;
+    }
     GOV.with(|g| from_level(level(wanted).min(g.borrow().cap)))
+}
+
+/// Is `p` drawn as the Nostrich this frame? Asks the renderer, so the answer is the
+/// renderer's own (its tier, whether the bird loaded); the scene is built before `draw`,
+/// so that is the tier of the last frame. Before the renderer exists (the first frame,
+/// or a headless shot) it predicts the tier `draw` will pick.
+#[cfg(feature = "characters")]
+pub fn draws_nostrich(p: &race_render::OstrichPose) -> bool {
+    let asked = GFX.with(|g| g.try_borrow().ok().and_then(|g| g.as_ref().map(|g| g.renderer.draws_nostrich(p))));
+    asked.unwrap_or_else(|| super::rich::bird() && !p.hide_head && drawn_quality() != race_render::Quality::Battery)
 }
 
 /// Graphics quality for everything the stage draws (Settings: Low/Balanced/High).
@@ -596,7 +614,7 @@ fn paint_garage(st: &mut StageState, pass: &mut ScenePass, character: u8, attire
     shift_focus(&mut cam, focus, pass.size_px);
     let mut scene = FrameScene { camera: cam, time: t, ostriches: vec![p], fog_scale: 0.6, ..Default::default() };
     if p.laser_on {
-        for e in super::rich::eye_positions(&p) {
+        for e in super::rich::eye_positions(&p, t) {
             scene.beams.push(race_render::Beam { from: e, to: e + forward(p.yaw) * 14.0 + Vec3::Y * 0.3, width: 0.09, color: [1.0, 0.1, 0.08], intensity: 1.0 });
         }
     }
@@ -636,7 +654,7 @@ fn paint_podium(st: &mut StageState, pass: &mut ScenePass, top3: [Option<u8>; 3]
     }
     for p in &poses {
         if p.laser_on {
-            for e in super::rich::eye_positions(p) {
+            for e in super::rich::eye_positions(p, t) {
                 scene.beams.push(race_render::Beam { from: e, to: e + forward(p.yaw) * 20.0 + Vec3::Y * 6.0, width: 0.1, color: [1.0, 0.1, 0.08], intensity: 1.1 });
             }
         }

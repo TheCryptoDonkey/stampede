@@ -655,6 +655,29 @@ impl Renderer {
         self.quality
     }
 
+    /// Whether `render` draws `p` as the Nostrich (feature `characters`) with the
+    /// renderer's current tier: the Nostrich is loaded, the tier is above the
+    /// lowest, and `p` is not seen from its own head. Game-side positions that
+    /// follow the bird (laser beams, the mirror camera) should ask this rather
+    /// than work it out again.
+    pub fn draws_nostrich(&self, p: &OstrichPose) -> bool {
+        #[cfg(feature = "characters")]
+        {
+            self.chars.is_some() && self.nostrich_tier() && !p.hide_head
+        }
+        #[cfg(not(feature = "characters"))]
+        {
+            let _ = p;
+            false
+        }
+    }
+
+    /// The lowest graphics tier and the first-person view keep the procedural bird.
+    #[cfg(feature = "characters")]
+    fn nostrich_tier(&self) -> bool {
+        self.quality != Quality::Battery
+    }
+
     /// Measurement knobs (see [`Diag`]); targets rebuild if scale or MSAA changed.
     pub fn set_diag(&mut self, d: Diag) {
         if d != self.diag {
@@ -1009,7 +1032,7 @@ impl Renderer {
         // rider replaces the jockey's body), else the procedural bird. The
         // lowest graphics tier and the first-person view keep the procedural bird.
         #[cfg(feature = "characters")]
-        let nostrich_tier = self.quality != Quality::Battery;
+        let nostrich_tier = self.nostrich_tier();
         #[cfg(feature = "characters")]
         if let Some(c) = self.chars.as_mut() {
             c.begin_frame();

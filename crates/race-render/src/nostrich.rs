@@ -289,15 +289,17 @@ const EYE_X: f32 = 0.14;
 
 /// Where `p`'s head and eyes are when it is drawn as the Nostrich (as
 /// [`crate::head_transform`] and [`crate::eye_positions`] are for the
-/// procedural bird): for cameras and laser beams. `None` if it failed to load.
-pub fn nostrich_head(p: &OstrichPose) -> Option<(Mat4, [Vec3; 2])> {
+/// procedural bird): for cameras and laser beams. `time` is the scene time the
+/// bird is drawn at (`FrameScene::time`), so the eyes bob where the drawn ones do.
+/// `None` if it failed to load.
+pub fn nostrich_head(p: &OstrichPose, time: f32) -> Option<(Mat4, [Vec3; 2])> {
     let a = assets()?;
     thread_local! {
         static SCRATCH: std::cell::RefCell<(Pose, Pose, Vec<Mat4>)> = std::cell::RefCell::new((Pose::default(), Pose::default(), Vec::new()));
     }
     Some(SCRATCH.with(|s| {
         let (pose, tmp, world) = &mut *s.borrow_mut();
-        let model = a.pose(p, 0.0, pose, tmp, world);
+        let model = a.pose(p, time, pose, tmp, world);
         a.head_and_eyes(model, world)
     }))
 }

@@ -510,7 +510,7 @@ impl Screen for TrackView {
             }
         };
         let cam = race_render::Camera { eye, target, up: Vec3::Y, fov_y: fov.to_radians(), near: 0.3, far: 700.0 };
-        let mirror = mirror_on.then(|| race_render::MirrorView { camera: super::camera::mirror_camera(&poses[0]), rect_px: [880.0, 20.0, 640.0, 270.0], scale: 1.0 });
+        let mirror = mirror_on.then(|| race_render::MirrorView { camera: super::camera::mirror_camera(&poses[0], self.pres.time), rect_px: [880.0, 20.0, 640.0, 270.0], scale: 1.0 });
         let scene = self.pres.scene(&v, local, poses, &events, cam, Vec3::ZERO, mirror, fog);
         if stage::needs_history() {
             stage::push_history(&scene);

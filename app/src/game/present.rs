@@ -369,7 +369,7 @@ impl Presenter {
                 boost: r.boost_t > 0.0,
                 burning: r.effects.burn > 0.0,
             });
-            let eyes = super::rich::eye_positions(&pose);
+            let eyes = super::rich::eye_positions(&pose, t);
             let mid = (eyes[0] + eyes[1]) * 0.5;
             if r.mega_t > 0.0 {
                 let dir = forward(r.yaw);

@@ -105,30 +105,28 @@ pub fn bird() -> bool {
     }
 }
 
-/// The eyes the game draws for `p` (laser beams and glows): the Nostrich's
-/// when it is drawn, else the procedural bird's.
-pub fn eye_positions(p: &OstrichPose) -> [glam::Vec3; 2] {
+/// The eyes the game draws for `p` (laser beams and glows) in a scene at `time`
+/// (`FrameScene::time`): the Nostrich's when it is drawn, else the procedural bird's.
+pub fn eye_positions(p: &OstrichPose, time: f32) -> [glam::Vec3; 2] {
     #[cfg(feature = "characters")]
-    if let Some((_, eyes)) = nostrich_head(p) {
+    if let Some((_, eyes)) = nostrich_head(p, time) {
         return eyes;
     }
     race_render::eye_positions(p)
 }
 
 /// The head the game draws for `p` (the mirror camera), as [`eye_positions`].
-pub fn head_transform(p: &OstrichPose) -> glam::Mat4 {
+pub fn head_transform(p: &OstrichPose, time: f32) -> glam::Mat4 {
     #[cfg(feature = "characters")]
-    if let Some((head, _)) = nostrich_head(p) {
+    if let Some((head, _)) = nostrich_head(p, time) {
         return head;
     }
     race_render::head_transform(p)
 }
 
 #[cfg(feature = "characters")]
-fn nostrich_head(p: &OstrichPose) -> Option<(glam::Mat4, [glam::Vec3; 2])> {
-    // As the renderer: the lowest tier and first person keep the procedural bird.
-    let drawn = bird() && !p.hide_head && super::stage::drawn_quality() != race_render::Quality::Battery;
-    drawn.then(|| race_render::nostrich_head(p)).flatten()
+fn nostrich_head(p: &OstrichPose, time: f32) -> Option<(glam::Mat4, [glam::Vec3; 2])> {
+    super::stage::draws_nostrich(p).then(|| race_render::nostrich_head(p, time)).flatten()
 }
 
 fn parse_bird(v: Option<&str>) -> bool {
