@@ -23,6 +23,11 @@ use glam::{Mat4, Quat, Vec3, Vec4};
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
+mod load;
+pub use load::MAX_SOURCE_IMAGE_PX;
+use gltf::accessor::{DataType as Ty, Dimensions as Dim};
+use load::check_accessor;
+
 // ------------------------------------------------------------------ CPU ----
 
 #[repr(C)]
@@ -230,14 +235,23 @@ fn smooth_normals(pos: &[[f32; 3]], idx: &[u32]) -> Vec<[f32; 3]> {
 
 impl CharacterAsset {
     /// Load a `.glb`/`.gltf`. Textures larger than `max_tex` are box-filtered down.
+    ///
+    /// The file is checked, not trusted: a malformed model is an `Err`, never a panic or an
+    /// unbounded allocation. Buffers and images it names by URI must lie inside the file's own
+    /// directory (no `..`, absolute paths, symlinks out of it, `file:` or network URIs), a
+    /// base-colour image over [`MAX_SOURCE_IMAGE_PX`] a side is refused before it is decoded,
+    /// accessors must fit their buffers, joint indices their skins, and the node tree must be a
+    /// tree. That is validation, not authentication: a game that loads files from untrusted
+    /// sources should still check a hash it already knows (see the README).
     pub fn load(path: &std::path::Path, max_tex: u32) -> Result<(CharacterAsset, LoadStats), String> {
-        let (doc, buffers, images) = gltf::import(path).map_err(|e| e.to_string())?;
+        let (doc, buffers, images) = load::import_path(path)?;
         Self::from_gltf(doc, buffers, images, max_tex)
     }
 
-    /// As [`load`](Self::load), from a self-contained `.glb` in memory (an Android asset).
+    /// As [`load`](Self::load), from a self-contained `.glb` in memory (an Android asset): the
+    /// same checks, and nothing is read from disk.
     pub fn load_bytes(glb: &[u8], max_tex: u32) -> Result<(CharacterAsset, LoadStats), String> {
-        let (doc, buffers, images) = gltf::import_slice(glb).map_err(|e| e.to_string())?;
+        let (doc, buffers, images) = load::import_bytes(glb)?;
         Self::from_gltf(doc, buffers, images, max_tex)
     }
 
@@ -254,13 +268,42 @@ impl CharacterAsset {
             .collect();
         for n in &nodes_g {
             for c in n.children() {
-                nodes[c.index()].parent = Some(n.index());
+                if nodes[c.index()].parent.replace(n.index()).is_some() {
+                    return Err(format!("node {} has more than one parent", c.index()));
+                }
             }
+        }
+        // No node is its own ancestor, even in a part of the file no scene reaches.
+        let mut state = vec![0u8; nodes.len()]; // 0 new, 1 on the walk, 2 cleared
+        for start in 0..nodes.len() {
+            let (mut path, mut i) = (Vec::new(), start);
+            let cycle = loop {
+                match state[i] {
+                    2 => break false,
+                    1 => break true, // back on this walk
+                    _ => {}
+                }
+                state[i] = 1;
+                path.push(i);
+                match nodes[i].parent {
+                    Some(p) => i = p,
+                    None => break false,
+                }
+            };
+            if cycle {
+                return Err(format!("node {i} is its own ancestor"));
+            }
+            path.iter().for_each(|&j| state[j] = 2);
         }
         let scene = doc.default_scene().or_else(|| doc.scenes().next()).ok_or("no scene")?;
         let mut order = Vec::new();
+        let mut seen = vec![false; nodes.len()];
         let mut stack: Vec<usize> = scene.nodes().map(|n| n.index()).collect();
         while let Some(i) = stack.pop() {
+            // A cycle, a node under two parents or a root that is also a child would revisit one.
+            if std::mem::replace(&mut seen[i], true) {
+                return Err(format!("node {i} is reached twice: the scene is not a tree"));
+            }
             order.push(i);
             stack.extend(nodes_g[i].children().map(|c| c.index()));
         }
@@ -268,8 +311,13 @@ impl CharacterAsset {
         // Palette: every skin's joints, then one rigid joint per unskinned mesh node.
         let mut palette: Vec<(usize, Mat4)> = Vec::new();
         let mut skin_base = HashMap::new();
+        let mut skin_joints = HashMap::new();
         for skin in doc.skins() {
             skin_base.insert(skin.index(), palette.len());
+            skin_joints.insert(skin.index(), skin.joints().count());
+            if let Some(acc) = skin.inverse_bind_matrices() {
+                check_accessor(&format!("skin {}: inverse bind matrices", skin.index()), &acc, &[Dim::Mat4], &[Ty::F32])?;
+            }
             let ibm: Vec<Mat4> = skin
                 .reader(get)
                 .read_inverse_bind_matrices()
@@ -296,6 +344,11 @@ impl CharacterAsset {
                     (palette.len() - 1, false)
                 }
             };
+            // Vertices name their joint with a u16.
+            if palette.len() > u16::MAX as usize {
+                return Err(format!("more than {} joints", u16::MAX));
+            }
+            let joint_count = node.skin().map_or(1, |s| skin_joints[&s.index()]);
             let part = parts.len();
             let name = node.name().or(mesh.name()).map(str::to_string).unwrap_or_else(|| format!("part{part}"));
             parts.push(Part { name, node: ni, skinned });
@@ -303,33 +356,96 @@ impl CharacterAsset {
                 if p.mode() != gltf::mesh::Mode::Triangles {
                     continue;
                 }
+                // Each attribute is checked against its buffer and read at its expected type; a
+                // present attribute must have as many elements as POSITION.
+                let what = |a: &str| format!("mesh {} primitive {}: {a}", mesh.index(), p.index());
+                let Some(pos_acc) = p.get(&gltf::Semantic::Positions) else { continue };
+                check_accessor(&what("POSITION"), &pos_acc, &[Dim::Vec3], &[Ty::F32])?;
                 let r = p.reader(get);
-                let pos: Vec<[f32; 3]> = match r.read_positions() {
-                    Some(it) => it.collect(),
-                    None => continue,
+                let pos: Vec<[f32; 3]> = r.read_positions().ok_or_else(|| what("POSITION cannot be read"))?.collect();
+                if pos.iter().any(|q| !q.iter().all(|c| c.is_finite())) {
+                    return Err(what("POSITION is not finite"));
+                }
+                let same = |a: &str, n: usize| if n == pos.len() { Ok(()) } else { Err(what(&format!("{a} has {n} elements, POSITION has {}", pos.len()))) };
+                let local_idx: Vec<u32> = match p.indices() {
+                    Some(acc) => {
+                        check_accessor(&what("indices"), &acc, &[Dim::Scalar], &[Ty::U8, Ty::U16, Ty::U32])?;
+                        let mut idx: Vec<u32> = r.read_indices().ok_or_else(|| what("indices cannot be read"))?.into_u32().collect();
+                        idx.truncate(idx.len() / 3 * 3);
+                        if idx.iter().any(|&i| i as usize >= pos.len()) {
+                            return Err(what("an index is past the last vertex"));
+                        }
+                        idx
+                    }
+                    None => (0..(pos.len() / 3 * 3) as u32).collect(),
                 };
+                let nrm: Vec<[f32; 3]> = match p.get(&gltf::Semantic::Normals) {
+                    Some(acc) => {
+                        check_accessor(&what("NORMAL"), &acc, &[Dim::Vec3], &[Ty::F32])?;
+                        let n: Vec<[f32; 3]> = r.read_normals().ok_or_else(|| what("NORMAL cannot be read"))?.collect();
+                        same("NORMAL", n.len())?;
+                        n
+                    }
+                    None => smooth_normals(&pos, &local_idx),
+                };
+                let uv: Vec<[f32; 2]> = match p.get(&gltf::Semantic::TexCoords(0)) {
+                    Some(acc) => {
+                        check_accessor(&what("TEXCOORD_0"), &acc, &[Dim::Vec2], &[Ty::F32, Ty::U8, Ty::U16])?;
+                        let t: Vec<[f32; 2]> = r.read_tex_coords(0).ok_or_else(|| what("TEXCOORD_0 cannot be read"))?.into_f32().collect();
+                        same("TEXCOORD_0", t.len())?;
+                        t
+                    }
+                    None => vec![[0.0; 2]; pos.len()],
+                };
+                let col: Vec<[f32; 4]> = match p.get(&gltf::Semantic::Colors(0)) {
+                    Some(acc) => {
+                        check_accessor(&what("COLOR_0"), &acc, &[Dim::Vec3, Dim::Vec4], &[Ty::F32, Ty::U8, Ty::U16])?;
+                        let c: Vec<[f32; 4]> = r.read_colors(0).ok_or_else(|| what("COLOR_0 cannot be read"))?.into_rgba_f32().collect();
+                        same("COLOR_0", c.len())?;
+                        c
+                    }
+                    None => vec![[1.0; 4]; pos.len()],
+                };
+                let (jn, wt): (Vec<[u16; 4]>, Vec<[f32; 4]>) = if skinned {
+                    let jn = match p.get(&gltf::Semantic::Joints(0)) {
+                        Some(acc) => {
+                            check_accessor(&what("JOINTS_0"), &acc, &[Dim::Vec4], &[Ty::U8, Ty::U16])?;
+                            let j: Vec<[u16; 4]> = r.read_joints(0).ok_or_else(|| what("JOINTS_0 cannot be read"))?.into_u16().collect();
+                            same("JOINTS_0", j.len())?;
+                            j
+                        }
+                        None => vec![[0; 4]; pos.len()],
+                    };
+                    let wt = match p.get(&gltf::Semantic::Weights(0)) {
+                        Some(acc) => {
+                            check_accessor(&what("WEIGHTS_0"), &acc, &[Dim::Vec4], &[Ty::F32, Ty::U8, Ty::U16])?;
+                            let w: Vec<[f32; 4]> = r.read_weights(0).ok_or_else(|| what("WEIGHTS_0 cannot be read"))?.into_f32().collect();
+                            same("WEIGHTS_0", w.len())?;
+                            w
+                        }
+                        None => vec![[1.0, 0.0, 0.0, 0.0]; pos.len()],
+                    };
+                    (jn, wt)
+                } else {
+                    (vec![[0; 4]; pos.len()], vec![[1.0, 0.0, 0.0, 0.0]; pos.len()])
+                };
+                // A joint index must lie inside the skin. Past it is harmless only where the weight is
+                // zero (padding), and then it is pointed at the skin's first joint.
+                let mut jn = jn;
+                for (j, w) in jn.iter_mut().zip(&wt) {
+                    for k in 0..4 {
+                        if j[k] as usize >= joint_count {
+                            if w[k] > 0.0 {
+                                return Err(what(&format!("a vertex uses joint {} of a skin with {joint_count}", j[k])));
+                            }
+                            j[k] = 0;
+                        }
+                    }
+                }
                 for q in &pos {
                     raw_min = raw_min.min(Vec3::from(*q));
                     raw_max = raw_max.max(Vec3::from(*q));
                 }
-                let local_idx: Vec<u32> = match r.read_indices() {
-                    Some(it) => it.into_u32().collect(),
-                    None => (0..pos.len() as u32).collect(),
-                };
-                let nrm: Vec<[f32; 3]> = match r.read_normals() {
-                    Some(it) => it.collect(),
-                    None => smooth_normals(&pos, &local_idx),
-                };
-                let uv: Vec<[f32; 2]> = r.read_tex_coords(0).map(|t| t.into_f32().collect()).unwrap_or_else(|| vec![[0.0; 2]; pos.len()]);
-                let col: Vec<[f32; 4]> = r.read_colors(0).map(|c| c.into_rgba_f32().collect()).unwrap_or_else(|| vec![[1.0; 4]; pos.len()]);
-                let (jn, wt): (Vec<[u16; 4]>, Vec<[f32; 4]>) = if skinned {
-                    (
-                        r.read_joints(0).map(|j| j.into_u16().collect()).unwrap_or_else(|| vec![[0; 4]; pos.len()]),
-                        r.read_weights(0).map(|w| w.into_f32().collect()).unwrap_or_else(|| vec![[1.0, 0.0, 0.0, 0.0]; pos.len()]),
-                    )
-                } else {
-                    (vec![[0; 4]; pos.len()], vec![[1.0, 0.0, 0.0, 0.0]; pos.len()])
-                };
                 let v0 = vertices.len() as u32;
                 for i in 0..pos.len() {
                     let j = jn[i].map(|x| (x as usize + base_joint) as u16);
@@ -342,7 +458,7 @@ impl CharacterAsset {
                         uv: uv[i],
                         joints: j,
                         weights: w.map(|x| x / sum),
-                        color: col.get(i).copied().unwrap_or([1.0; 4]),
+                        color: col[i],
                     });
                 }
                 let first = indices.len() as u32;
@@ -398,7 +514,7 @@ impl CharacterAsset {
                 continue;
             }
             let mut im = to_rgba(d);
-            while im.w > max_tex || im.h > max_tex {
+            while im.w > max_tex.max(1) || im.h > max_tex {
                 im = box_down(&im);
             }
             texture_bytes += im.rgba.len() * 4 / 3; // with mips
@@ -412,11 +528,27 @@ impl CharacterAsset {
                 let mut channels = Vec::new();
                 let mut duration: f32 = 0.0;
                 for ch in a.channels() {
+                    // Morph weights are unsupported; the rest are checked before they are read.
+                    let rotation = match ch.target().property() {
+                        gltf::animation::Property::Rotation => true,
+                        gltf::animation::Property::Translation | gltf::animation::Property::Scale => false,
+                        _ => continue,
+                    };
+                    let what = |s: &str| format!("animation {k} channel {}: {s}", ch.index());
+                    check_accessor(&what("times"), &ch.sampler().input(), &[Dim::Scalar], &[Ty::F32])?;
+                    if rotation {
+                        check_accessor(&what("rotations"), &ch.sampler().output(), &[Dim::Vec4], &[Ty::F32, Ty::I8, Ty::U8, Ty::I16, Ty::U16])?;
+                    } else {
+                        check_accessor(&what("values"), &ch.sampler().output(), &[Dim::Vec3], &[Ty::F32])?;
+                    }
                     let r = ch.reader(get);
                     let times: Vec<f32> = match r.read_inputs() {
                         Some(it) => it.collect(),
                         None => continue,
                     };
+                    if times.iter().any(|t| !t.is_finite()) {
+                        return Err(what("a keyframe time is not finite"));
+                    }
                     use gltf::animation::util::ReadOutputs as O;
                     let (prop, values): (Prop, Vec<Vec4>) = match r.read_outputs() {
                         Some(O::Translations(it)) => (Prop::T, it.map(|v| Vec3::from(v).extend(0.0)).collect()),
@@ -433,9 +565,9 @@ impl CharacterAsset {
                     duration = duration.max(times.last().copied().unwrap_or(0.0));
                     channels.push(Channel { node: ch.target().node().index(), prop, interp, times, values });
                 }
-                Clip { name: a.name().map(str::to_string).unwrap_or_else(|| format!("clip{k}")), duration: duration.max(1e-3), channels }
+                Ok(Clip { name: a.name().map(str::to_string).unwrap_or_else(|| format!("clip{k}")), duration: duration.max(1e-3), channels })
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
 
         let skinned = doc.skins().next().is_some();
         let mut asset = CharacterAsset {

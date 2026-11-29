@@ -17,8 +17,8 @@ use character_render::{CharacterAsset, CharacterRenderer, CharDraw, CharView, Ch
 
 | Call | Meaning |
 |---|---|
-| `CharacterAsset::load(path, max_tex) -> Result<(CharacterAsset, LoadStats), String>` | Read a `.glb` / `.gltf`. Base-colour textures above `max_tex` px are box-filtered down. |
-| `CharacterAsset::load_bytes(glb, max_tex)` | The same from a self-contained `.glb` in memory (Android asset, tests). |
+| `CharacterAsset::load(path, max_tex) -> Result<(CharacterAsset, LoadStats), String>` | Read a `.glb` / `.gltf`. Base-colour textures above `max_tex` px are box-filtered down. Validates the file (see below); files named by URI must lie in the model's own directory. |
+| `CharacterAsset::load_bytes(glb, max_tex)` | The same from a self-contained `.glb` in memory (Android asset, tests); reads nothing from disk. |
 | `CharacterAsset::ground_disc(radius, color)` | A flat untextured disc on y = 0 (a ground plane for viewers). |
 | `joint_count() -> usize` | Joints in the palette (at most 256 to upload). |
 | `clip_index(sel: &str) -> Option<usize>` | A clip by name, or by index written as text. |
@@ -81,9 +81,29 @@ An instance is: which asset, where (`model`), how it is posed (`palette`), the c
 tint slots (a slotted material's base-colour factor is replaced by its slot's colour), which
 parts to draw, and whether it gets the outline.
 
+## Loading untrusted files
+
+`load` and `load_bytes` return `Err`, never panic or allocate without bound, for a malformed model:
+
+- every accessor the loader reads (POSITION, NORMAL, TEXCOORD_0, COLOR_0, JOINTS_0, WEIGHTS_0, indices,
+  inverse bind matrices, animation times and values) must have the expected type, a non-zero count and fit its
+  buffer view; sparse accessors are refused; attributes must match POSITION in length;
+- an index must name an existing vertex; a joint index must lie inside its skin (padding with zero weight is
+  pointed at the first joint); positions must be finite; at most 65535 joints;
+- the nodes must form a tree: no cycles (reachable or not) and no node under two parents;
+- a base-colour image over `MAX_SOURCE_IMAGE_PX` (4096) a side is refused from its PNG or JPEG header, before it
+  is decoded; images that no material draws are never decoded;
+- `load(path)` reads buffers and images only from files inside the model's own directory (symlinks, `..`,
+  absolute paths, `file:` and network URIs are refused); `data:` URIs are read in place.
+
+This is validation, not trust: a hostile file can still be large, slow to load or ugly, and the checks do not make a
+file authentic. A game that loads files from outside its own package should check a hash it already knows before
+calling `load` (Stampede does: SHA-256 against a manifest compiled in, then parse).
+
 ## Limits
 
-- 256 joints per character (`load` panics beyond that); `capacity()` instances per frame.
+- 256 joints per character (`CharacterRenderer::load` panics beyond that; `CharacterAsset::load` accepts up to 65535);
+  `capacity()` instances per frame.
 - Two tint slots. Only the first 64 parts can be left out of a draw.
 - Base colour only; one skinning set; `CUBICSPLINE` keys without tangents.
 - Blended primitives cost one draw per instance; primitives within one instance are not sorted.

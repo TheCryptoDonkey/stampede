@@ -44,6 +44,17 @@ encoder, target, samples, &view, clear, &draws)` (this is what `examples/charvie
 - Runs on GLES 3 as well as Vulkan: no storage buffers, no `instance_index`, no dynamic
   offsets; 13 of the 16 guaranteed vertex attributes.
 
+## Loading files you do not control
+
+`CharacterAsset::load` and `load_bytes` validate what they read and return `Err` instead of panicking or
+allocating without bound: accessors must have the expected type and fit their buffers, indices and joint
+indices must be in range, the node tree must have no cycles, a base-colour image over `MAX_SOURCE_IMAGE_PX`
+(4096) a side is refused from its header before it is decoded, and `load(path)` reads files only from the
+model's own directory (no `..`, absolute paths, symlinks out of it, `file:` or network URIs). That is
+validation, not authentication. A game that takes models from untrusted sources should still check a hash it
+already knows before parsing, as Stampede does with a manifest compiled into the game. Still panicking by
+design: `CharacterRenderer::load` asserts on more than 256 joints.
+
 ## Posing
 
 `pose(clip, t, out)` does the whole chain. Split, it is:
@@ -159,6 +170,7 @@ The public API takes and returns these types, so the consumer must use the same 
 
 glTF is read with `gltf` 1.4 (`import`, `utils`, `names`; not exposed in the API).
 
+
 ## Supported glTF subset
 
 - Binary `.glb` (self-contained, for `load_bytes`) or `.gltf` with its files (`load`).
@@ -174,7 +186,7 @@ glTF is read with `gltf` 1.4 (`import`, `utils`, `names`; not exposed in the API
   no outline (primitives of one instance are not sorted among themselves). Normal,
   metal/rough, occlusion and emissive maps are not decoded. Textures larger than the
   `max_tex` argument are box-filtered down; mipmaps are generated. 8-bit images only
-  (16 and 32-bit textures come out white).
+  (16 and 32-bit textures come out white). PNG or JPEG, at most 4096 px a side.
 - Skins: any number of skins; static meshes get one rigid joint per mesh node, so one code path.
   **At most 256 joints per character** (`CharacterRenderer::load` panics beyond that).
 - Animation: translation, rotation and scale channels, `STEP` and `LINEAR` interpolation.
