@@ -373,7 +373,7 @@ pub struct Renderer {
     alpha_tmp: Vec<ParticleInst>,
     add_tmp: Vec<ParticleInst>,
     #[cfg(feature = "characters")]
-    rich: Option<crate::rich_rider::RichRiders>,
+    chars: Option<crate::nostrich::Characters>,
 }
 
 pub fn ease_out_elastic(t: f32) -> f32 {
@@ -604,18 +604,27 @@ impl Renderer {
             alpha_tmp: Vec::new(),
             add_tmp: Vec::new(),
             #[cfg(feature = "characters")]
-            rich: None,
+            chars: None,
         }
     }
 
-    /// Seat `asset` as the rich rider of every pose with `rich_rider` set
-    /// (feature `characters`), in the main and mirror passes. Until this is
-    /// called, those poses keep the built-in jockey.
+    /// Draw every ostrich as the Nostrich (feature `characters`), in the main
+    /// and mirror passes, except on the lowest tier and in first person. Until
+    /// this is called, the procedural bird is drawn. False if it failed to load.
     #[cfg(feature = "characters")]
-    pub fn load_rich_rider(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, asset: &crate::character::CharacterAsset) -> crate::RichRiderInfo {
-        let (r, info) = crate::rich_rider::RichRiders::new(device, queue, SCENE_FORMAT, DEPTH_FORMAT, 2, asset);
-        self.rich = Some(r);
-        info
+    pub fn load_nostrich(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+        if self.chars.is_none() {
+            self.chars = crate::nostrich::Characters::new(device, queue, SCENE_FORMAT, DEPTH_FORMAT, 2);
+        }
+        self.chars.is_some()
+    }
+
+    /// Seat `asset` on the Nostrich as the rich rider of every pose with
+    /// `rich_rider` set (feature `characters`). Needs [`Self::load_nostrich`]
+    /// first (`None` without it): the procedural bird keeps the built-in jockey.
+    #[cfg(feature = "characters")]
+    pub fn load_rich_rider(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, asset: &crate::character::CharacterAsset) -> Option<crate::RichRiderInfo> {
+        Some(self.chars.as_mut()?.load_rider(device, queue, asset))
     }
 
     /// The character view (camera and the palette's light and fog) matching [`Self::globals`].
@@ -996,25 +1005,27 @@ impl Renderer {
             }
         }
 
-        // Ostriches (a rich rider replaces the jockey's body: feature `characters`).
-        // The lowest graphics tier keeps the built-in jockeys.
+        // Ostriches: the Nostrich (feature `characters`, once loaded; a rich
+        // rider replaces the jockey's body), else the procedural bird. The
+        // lowest graphics tier and the first-person view keep the procedural bird.
         #[cfg(feature = "characters")]
-        let rich_tier = self.quality != Quality::Battery;
+        let nostrich_tier = self.quality != Quality::Battery;
         #[cfg(feature = "characters")]
-        if let Some(r) = self.rich.as_mut() {
-            r.begin_frame();
+        if let Some(c) = self.chars.as_mut() {
+            c.begin_frame();
         }
         for p in &scene.ostriches {
             #[cfg(feature = "characters")]
-            let parts = match self.rich.as_mut() {
-                Some(r) if rich_tier && crate::rich_rider::RichRiders::wants(p) => {
-                    r.push(p);
-                    crate::ostrich::ostrich_parts_without_jockey_body(p, time)
+            let (parts, eyes) = match self.chars.as_mut() {
+                Some(c) if nostrich_tier && !p.hide_head => {
+                    let rich = c.rich_rider(p);
+                    let at = c.push(p, time, rich);
+                    (crate::nostrich::extras(p, time, &at, !rich), Some(at.eyes))
                 }
-                _ => ostrich_parts(p, time),
+                _ => (ostrich_parts(p, time), None),
             };
             #[cfg(not(feature = "characters"))]
-            let parts = ostrich_parts(p, time);
+            let (parts, eyes): (_, Option<[Vec3; 2]>) = (ostrich_parts(p, time), None);
             for part in parts {
                 buckets[part.mesh as usize].push(inst(part.model, lin4(part.tint0, 0.0), lin4(part.tint1, 0.0)));
             }
@@ -1033,7 +1044,7 @@ impl Renderer {
             let sc = p.scale;
             shadow(&mut shadows, p.pos, 0.95 * sc, 1.45, p.yaw + p.visual_yaw, if p.airborne { 0.5 } else { 0.62 });
             if p.laser_on && !p.hide_head {
-                for e in crate::ostrich::eye_positions(p) {
+                for e in eyes.unwrap_or_else(|| crate::ostrich::eye_positions(p)) {
                     glows.push(ParticleInst { a: [e.x, e.y, e.z, 0.55], b: [0.0, 1.0, KIND_GLOW, 0.0], c: [1.0, 0.08, 0.04, 0.9] });
                 }
             }
@@ -1251,9 +1262,9 @@ impl Renderer {
         let _ = n_particles;
         let main_samples = self.targets.as_ref().unwrap().samples;
         #[cfg(feature = "characters")]
-        if self.diag.meshes && self.rich.as_ref().is_some_and(|r| r.count() > 0) {
+        if self.diag.meshes && self.chars.as_ref().is_some_and(|r| r.count() > 0) {
             let view = self.char_view(&cam, aspect, tsize, scene.fog_scale);
-            let r = self.rich.as_mut().unwrap();
+            let r = self.chars.as_mut().unwrap();
             r.upload(device, queue, &[1, main_samples]);
             r.set_view(queue, 0, &view);
         }
@@ -1269,7 +1280,7 @@ impl Renderer {
             let gl = self.globals(&mcam, m_aspect, scene.time, (MIRROR_W, MIRROR_H), scene.fog_scale, scene.start_lights);
             queue.write_buffer(&slot.globals_mirror, 0, bytemuck::bytes_of(&gl));
             #[cfg(feature = "characters")]
-            if let Some(r) = &self.rich {
+            if let Some(r) = &self.chars {
                 r.set_view(queue, 1, &self.char_view(&mcam, m_aspect, (MIRROR_W, MIRROR_H), scene.fog_scale));
             }
             let pc = PassCam { planes: frustum_planes(&mcam.view_proj(m_aspect)), pos: mcam.eye, max_dist: mcam.far };
@@ -1459,10 +1470,11 @@ impl Renderer {
             }
         }
 
-        // Rich riders: opaque, same depth buffer, before the sky so it only shades what is left.
+        // Nostriches, kits and rich riders: opaque, same depth buffer, before
+        // the sky so it only shades what is left.
         #[cfg(feature = "characters")]
-        if let (Some(r), true) = (&self.rich, self.diag.meshes) {
-            let (calls, tris) = r.draw(pass, view.0, view.1);
+        if let (Some(r), true) = (&self.chars, self.diag.meshes) {
+            let (calls, tris) = r.draw_opaque(pass, view.0, view.1);
             if calls > 0 {
                 stats.draw_calls += calls;
                 stats.triangles += tris as u32;
@@ -1479,6 +1491,16 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             stats.draw_calls += 1;
             stats.triangles += 1;
+        }
+        // The Nostriches' see-through pieces (goggle lenses), over the sky.
+        #[cfg(feature = "characters")]
+        if let (Some(r), true) = (&self.chars, self.diag.meshes) {
+            let (calls, tris) = r.draw_blended(pass, view.0, view.1);
+            if calls > 0 {
+                stats.draw_calls += calls;
+                stats.triangles += tris as u32;
+                pass.set_bind_group(0, globals, &[]);
+            }
         }
 
         let i3 = std::mem::size_of::<ParticleInst>() as u64;

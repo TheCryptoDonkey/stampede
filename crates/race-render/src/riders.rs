@@ -240,8 +240,9 @@ pub(crate) fn jockey_frame(p: &OstrichPose, seat: Mat4) -> Mat4 {
 }
 
 /// The built-in jockey. `with_body` false leaves out its body (a rich rider
-/// replaces it) and keeps the saddle and any held prop.
-pub(crate) fn jockey(p: &OstrichPose, time: f32, seat: Mat4, with_body: bool) -> Vec<OstrichPart> {
+/// replaces it) and keeps any held prop; `saddle` false leaves out the saddle
+/// (the Nostrich wears its own).
+pub(crate) fn jockey(p: &OstrichPose, time: f32, seat: Mat4, with_body: bool, saddle: bool) -> Vec<OstrichPart> {
     let style = effective_style(p);
     let flying = style != KnockStyle::None && p.knock_age < THROW_SECS;
     let shape = p.rider % 4;
@@ -276,10 +277,8 @@ pub(crate) fn jockey(p: &OstrichPose, time: f32, seat: Mat4, with_body: bool) ->
         })
     };
     // Saddle, breeches, boots and a slight forward racing crouch.
-    if !p.dismounted {
-        // A rich rider sits higher and further forward (`rich_rider`): its saddle follows.
-        let at = if with_body { Vec3::new(0.0, 0.48, 0.0) } else { Vec3::new(0.0, 0.54, 0.24) };
-        push(MeshId::Saddle, Mat4::from_translation(at), shirt);
+    if !p.dismounted && saddle {
+        push(MeshId::Saddle, Mat4::from_translation(Vec3::new(0.0, 0.48, 0.0)), shirt);
     }
     if with_body {
         for side in [-1.0, 1.0] {
@@ -880,7 +879,7 @@ mod tests {
                     ..Default::default()
                 };
                 assert!(ostrich_knock(&pose).is_finite());
-                for part in jockey(&pose, k as f32 * 0.1, Mat4::IDENTITY, true) {
+                for part in jockey(&pose, k as f32 * 0.1, Mat4::IDENTITY, true, true) {
                     assert!(part.model.is_finite(), "{style:?} at step {k}");
                 }
             }
@@ -891,7 +890,7 @@ mod tests {
     fn an_eating_jockey_holds_the_cake_out_beside_a_head_turned_side_on() {
         let parts = |cake: bool| {
             let pose = OstrichPose { cake, ..OstrichPose::default() };
-            jockey(&pose, 0.7, Mat4::IDENTITY, true)
+            jockey(&pose, 0.7, Mat4::IDENTITY, true, true)
         };
         let pos = |ps: &[OstrichPart], mesh| {
             ps.iter().find(|q| q.mesh == mesh).map(|q| q.model.w_axis.truncate())

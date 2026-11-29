@@ -16,7 +16,7 @@ mod meshes;
 mod ostrich;
 mod riders;
 #[cfg(feature = "characters")]
-mod rich_rider;
+mod nostrich;
 mod particles;
 mod props;
 mod renderer;
@@ -29,6 +29,6 @@ pub use riders::{knock_fx, KnockFx, SMASH_SECS, THROW_SECS};
 pub use ostrich::{eye_positions, first_person_eye, foot_positions, head_transform, ostrich_parts, FirstPersonEye, OstrichPart};
 pub use renderer::{ease_out_elastic, Diag, Renderer, MIRROR_H, MIRROR_W};
 #[cfg(feature = "characters")]
-pub use rich_rider::RichRiderInfo;
+pub use nostrich::RichRiderInfo;
 pub use types::*;
 pub use world::GroundQuery;

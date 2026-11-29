@@ -635,6 +635,8 @@ pub struct OstrichPose {
     /// `characters`) in place of the built-in jockey's body while mounted.
     /// Ignored when none is loaded.
     pub rich_rider: bool,
+    /// The Nostrich's kit (feature `characters`); the procedural bird ignores it.
+    pub kit: Kit,
 }
 
 impl Default for OstrichPose {
@@ -685,7 +687,69 @@ impl Default for OstrichPose {
             accessory: Accessory::None,
             hide_head: false,
             rich_rider: false,
+            kit: Kit::default(),
         }
+    }
+}
+
+/// Kit colours, by index (sRGB): purple, orange, teal, red, blue, green, pink, black.
+pub const KIT_COLOURS: [(&str, Rgb); 8] = [
+    ("Purple", [0.50, 0.24, 0.78]),
+    ("Orange", [1.0, 0.50, 0.08]),
+    ("Teal", [0.06, 0.62, 0.58]),
+    ("Red", [0.86, 0.12, 0.12]),
+    ("Blue", [0.15, 0.36, 0.90]),
+    ("Green", [0.22, 0.66, 0.22]),
+    ("Pink", [0.98, 0.42, 0.70]),
+    ("Black", [0.09, 0.09, 0.10]),
+];
+/// Head pieces, by [`Kit::head`] (0 is none).
+pub const KIT_HEADS: [&str; 5] = ["None", "Helmet", "Cap", "Crown", "Headphones"];
+/// Eye pieces, by [`Kit::eyes`].
+pub const KIT_EYES: [&str; 3] = ["None", "Goggles", "Shades"];
+/// Neck pieces, by [`Kit::neck`].
+pub const KIT_NECKS: [&str; 4] = ["None", "Scarf", "Bandana", "Bow tie"];
+/// Saddle cloth patterns, by [`Kit::cloth`].
+pub const KIT_CLOTHS: [&str; 4] = ["Plain", "Stripes", "Checks", "Zap"];
+
+/// What the Nostrich wears: one piece per slot (indices into `KIT_HEADS`,
+/// `KIT_EYES`, `KIT_NECKS`, `KIT_CLOTHS`) and the kit colour (`KIT_COLOURS`).
+/// Out-of-range values draw as none (pieces), plain (cloth) or orange (colour).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Kit {
+    pub head: u8,
+    pub eyes: u8,
+    pub neck: u8,
+    pub cloth: u8,
+    pub colour: u8,
+}
+
+impl Default for Kit {
+    /// Goggles, scarf, plain cloth, orange.
+    fn default() -> Self {
+        Kit { head: 0, eyes: 1, neck: 1, cloth: 0, colour: 1 }
+    }
+}
+
+impl Kit {
+    /// A varied kit that depends only on `seed` (a seat, a character): bots and
+    /// online opponents, whose kit choices are not sent over the network.
+    pub fn varied(seed: u32) -> Kit {
+        let mut h = seed.wrapping_mul(0x9E37_79B9).wrapping_add(0x7F4A_7C15);
+        let mut next = |n: u32| {
+            h ^= h >> 15;
+            h = h.wrapping_mul(0x2C1B_3C6D);
+            h ^= h >> 12;
+            h = h.wrapping_mul(0x297A_2D39);
+            h ^= h >> 15;
+            (h % n) as u8
+        };
+        Kit { head: next(5), eyes: next(3), neck: next(4), cloth: next(4), colour: next(8) }
+    }
+
+    /// The kit colour (sRGB).
+    pub fn colour_rgb(&self) -> Rgb {
+        KIT_COLOURS.get(self.colour as usize).map_or(KIT_COLOURS[1].1, |c| c.1)
     }
 }
 

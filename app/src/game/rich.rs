@@ -1,9 +1,16 @@
-//! Rich riders: a rigged glTF character seated on the player's ostrich in place
-//! of the built-in jockey's body (cargo feature `characters`, on by default).
+//! Rich characters (cargo feature `characters`, on by default): the Nostrich,
+//! the rigged bird every racer rides, and the rich rider, a rigged glTF
+//! character seated on the player's Nostrich in place of the built-in jockey's body.
 //!
-//! - On whenever a character is present, for the player, except on the lowest
-//!   graphics tier (the renderer keeps the built-in jockeys there). With no
-//!   character the game draws today's jockeys, byte for byte.
+//! - The Nostrich and its kit are our own art, compiled in. Every view draws
+//!   it, except on the lowest graphics tier and in first person, where the
+//!   renderer keeps the procedural bird and the built-in jockeys.
+//! - `STAMPEDE_RICH_BIRD=off` (read once; on a phone `adb shell setprop
+//!   debug.stampede.rich_bird off`, then restart the game) keeps the
+//!   procedural bird everywhere, with the built-in jockeys: today's frames,
+//!   byte for byte. The rich rider rides only the Nostrich.
+//! - The rich rider is on whenever a character is present, for the player.
+//!   With no character the built-in jockey sits on the Nostrich's saddle.
 //! - `STAMPEDE_RICH_RIDER=off|player|all` (read once, default `player`): who
 //!   rides rich. `off` is today's riders, for A/B timing; `all` gives every
 //!   racer the rich rider (a debug option for the 8-on-screen cost). On a
@@ -18,7 +25,7 @@
 //!   On Android the file comes from the APK's `assets/characters/`, which
 //!   `tools/build-apk.sh` packs from `assets-local/characters/` when it is
 //!   present and listed (`CHARACTERS=0` leaves it out).
-//! - Garage, podium and the attract race are left alone.
+//! - Garage, podium and the attract race show the Nostrich with the built-in jockeys.
 
 use race_render::OstrichPose;
 
@@ -73,17 +80,52 @@ pub fn flag(poses: &mut [OstrichPose], seat: usize) {
     }
 }
 
-/// Give a newly created renderer the rich rider, if one is wanted and present.
+/// Is the Nostrich wanted this run? `STAMPEDE_RICH_BIRD` / `debug.stampede.rich_bird`
+/// set to `off` keeps the procedural bird. Always false without the feature.
+pub fn bird() -> bool {
+    #[cfg(feature = "characters")]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| {
+            #[cfg(target_os = "android")]
+            let v = Some(crate::platform::android::system_property("debug.stampede.rich_bird")).filter(|v| !v.is_empty());
+            #[cfg(not(target_os = "android"))]
+            let v = std::env::var("STAMPEDE_RICH_BIRD").ok();
+            let on = parse_bird(v.as_deref());
+            log::info!("nostrich: {} (switch {v:?})", if on { "on" } else { "off" });
+            on
+        })
+    }
+    #[cfg(not(feature = "characters"))]
+    {
+        let _ = parse_bird;
+        false
+    }
+}
+
+fn parse_bird(v: Option<&str>) -> bool {
+    !matches!(v.map(str::trim), Some("off" | "0" | "none"))
+}
+
+/// Give a newly created renderer the Nostrich and the rich rider, if wanted and present.
 #[cfg(feature = "characters")]
 pub fn attach(renderer: &mut race_render::Renderer, device: &wgpu::Device, queue: &wgpu::Queue) {
+    if !bird() {
+        return;
+    }
+    let t0 = std::time::Instant::now();
+    if !renderer.load_nostrich(device, queue) {
+        return;
+    }
+    log::info!("nostrich: uploaded in {:.1} ms", t0.elapsed().as_secs_f32() * 1000.0);
     if mode() == Mode::Off {
         return;
     }
     let Some(found) = loaded() else { return };
     let t0 = std::time::Instant::now();
-    let info = renderer.load_rich_rider(device, queue, &found.asset);
+    let Some(info) = renderer.load_rich_rider(device, queue, &found.asset) else { return };
     log::info!(
-        "rich rider: {} ({}), source sha256 {}; {} triangles, {} joints, clip {:?}, base colour {} px, hip joint {}; uploaded in {:.1} ms; mode {:?}",
+        "rich rider: {} ({}), source sha256 {}; {} triangles, {} joints, clip {:?}, base colour {} px; uploaded in {:.1} ms; mode {:?}",
         found.credit.name,
         found.credit.credit,
         found.credit.source_sha256,
@@ -91,7 +133,6 @@ pub fn attach(renderer: &mut race_render::Renderer, device: &wgpu::Device, queue
         info.joints,
         info.clip,
         info.texture_px,
-        info.hip_joint,
         t0.elapsed().as_secs_f32() * 1000.0,
         mode()
     );
@@ -233,6 +274,14 @@ mod tests {
         assert_eq!(parse(Some("player")), Mode::Player);
         assert_eq!(parse(Some("off")), Mode::Off);
         assert_eq!(parse(Some(" all ")), Mode::All);
+    }
+
+    #[test]
+    fn the_bird_switch_is_on_unless_off() {
+        assert!(parse_bird(None));
+        assert!(parse_bird(Some("on")));
+        assert!(!parse_bird(Some(" off ")));
+        assert!(!parse_bird(Some("0")));
     }
 
     #[test]

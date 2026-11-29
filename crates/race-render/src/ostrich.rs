@@ -317,11 +317,6 @@ struct Solved {
 }
 
 fn solve(p: &OstrichPose, time: f32) -> Solved {
-    solve_with(p, time, true)
-}
-
-/// `jockey_body`: false leaves out the jockey's body (a rich rider replaces it), keeping the saddle and props.
-fn solve_with(p: &OstrichPose, time: f32, jockey_body: bool) -> Solved {
     let r = rig(p);
     let (sc, speed, sfp, tw, phi, airborne, tuck, root, u) = (r.sc, r.speed, r.sfp, r.tw, r.phi, r.airborne, r.tuck, r.root, r.u);
     let _ = (sc, speed, r.body_pitch);
@@ -457,10 +452,7 @@ fn solve_with(p: &OstrichPose, time: f32, jockey_body: bool) -> Solved {
             let ty = (-trail).cross(tx);
             let _ = ty;
             let tm = basis(joints[1] + Vec3::new(0.0, 0.0, -0.12), tx, Vec3::Y.cross(tx).normalize() * -1.0, trail);
-            // Under a rich rider the trailing ends would stream through its lap.
-            if jockey_body || !p.jockey || p.dismounted {
-                push(MeshId::ScarfTail, tm, p.accent, p.accent);
-            }
+            push(MeshId::ScarfTail, tm, p.accent, p.accent);
         }
         Accessory::ChainShades => {
             push(MeshId::Chain, neck_frame(1, 0.0), p.accent, p.accent);
@@ -490,7 +482,7 @@ fn solve_with(p: &OstrichPose, time: f32, jockey_body: bool) -> Solved {
                 * Mat4::from_scale(Vec3::new(0.1, 0.14, 0.12)), [1.0, 0.96, 0.85], p.accent);
         }
     }
-    if p.jockey { parts.extend(crate::riders::jockey(p, time, r.u, jockey_body)); }
+    if p.jockey { parts.extend(crate::riders::jockey(p, time, r.u, true, true)); }
     // World-space results.
     let head_world = root * head_local;
     let eyes = [
@@ -513,16 +505,55 @@ pub fn ostrich_parts(pose: &OstrichPose, time: f32) -> Vec<OstrichPart> {
     solve(pose, time).parts
 }
 
-/// As [`ostrich_parts`], without the jockey's body (saddle and props stay).
+/// The whole-body motion the Nostrich takes from the procedural rig (feature
+/// `characters`): `root` places the rig-local frame in the world (position,
+/// yaw, lean, slope pitch, tumble, knock, flip, scale); `pitch` is the body's
+/// forward lean from speed and turbo (radians, nose down), without the tuck.
 #[cfg(feature = "characters")]
-pub(crate) fn ostrich_parts_without_jockey_body(pose: &OstrichPose, time: f32) -> Vec<OstrichPart> {
-    solve_with(pose, time, false).parts
+pub(crate) struct BodyMotion {
+    pub root: Mat4,
+    pub pitch: f32,
+    /// 0..1 of top speed.
+    pub sfp: f32,
+    /// 0..1 turbo wheel blend.
+    pub tw: f32,
 }
 
-/// The rider's seat: the body frame (hip height, pitch) the jockey is placed in.
 #[cfg(feature = "characters")]
-pub(crate) fn seat(pose: &OstrichPose) -> Mat4 {
-    rig(pose).u
+pub(crate) fn body_motion(p: &OstrichPose) -> BodyMotion {
+    let r = rig(p);
+    BodyMotion { root: r.root, pitch: r.body_pitch - 0.25 * r.tuck, sfp: r.sfp, tw: r.tw }
+}
+
+/// What the procedural rig still adds to a Nostrich (feature `characters`):
+/// flames on a burning bird, shells on its head and the jockey (its body
+/// unless `jockey_body` is false, and any held prop; never the saddle, the
+/// Nostrich wears its own). `body` (the hips, as the rig's body frame) and
+/// `head` (the head centre, +Z along the beak) are rig-local in game units;
+/// `seat` is the jockey's seat in the same frame.
+#[cfg(feature = "characters")]
+pub(crate) fn nostrich_extras(p: &OstrichPose, time: f32, root: Mat4, body: Mat4, head: Mat4, seat: Mat4, jockey_body: bool) -> Vec<OstrichPart> {
+    let mut parts = Vec::new();
+    if p.burning {
+        for k in 0..3 {
+            let wave = (time * 16.0 + k as f32 * 2.1).sin();
+            let m = body * Mat4::from_translation(Vec3::new((k as f32 - 1.0) * 0.18, 0.40, -0.74))
+                * Mat4::from_rotation_z(wave * 0.14)
+                * Mat4::from_scale(Vec3::new(0.8, 0.65 + wave * 0.15, 0.8));
+            parts.push(OstrichPart { mesh: MeshId::Flame, model: root * m, tint0: [1.0, 0.22, 0.01], tint1: [1.0, 0.62, 0.04] });
+        }
+    }
+    if p.shells {
+        for k in 0..3 {
+            let o = Vec3::new((k as f32 - 1.0) * 0.09, 0.15, -0.04);
+            let m = head * Mat4::from_translation(o) * Mat4::from_rotation_z(k as f32 * 0.4 - 0.4) * Mat4::from_scale(Vec3::new(0.1, 0.14, 0.12));
+            parts.push(OstrichPart { mesh: MeshId::Shell, model: root * m, tint0: [1.0, 0.96, 0.85], tint1: p.accent });
+        }
+    }
+    if p.jockey {
+        parts.extend(crate::riders::jockey(p, time, seat, jockey_body, false));
+    }
+    parts
 }
 
 /// World matrix of the head: origin at the head centre, +Z along the beak,
