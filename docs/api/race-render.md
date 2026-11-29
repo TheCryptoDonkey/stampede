@@ -51,18 +51,35 @@ fn ground_height(&self, x: f32, z: f32) -> f32 // road plane / terrain under a p
 ```
 
 Feature `characters` (off by default here; the app turns it on, by default) pulls in the `character-render` crate
-(`docs/api/character-render.md`, re-exported as `race_render::character`) and adds rich riders, which the lowest
-graphics tier (`Quality::Battery`) skips:
+(`docs/api/character-render.md`, re-exported as `race_render::character`) and adds the Nostrich and rich riders:
 
 ```rust
-fn load_rich_rider(&mut self, device: &Device, queue: &Queue, asset: &character::CharacterAsset) -> RichRiderInfo
+fn load_nostrich(&mut self, device: &Device, queue: &Queue) -> bool        // false if it failed to decode
+fn load_rich_rider(&mut self, device: &Device, queue: &Queue, asset: &character::CharacterAsset) -> Option<RichRiderInfo>
+nostrich_head(pose: &OstrichPose) -> Option<(Mat4, [Vec3; 2])>            // head frame and eyes as drawn (no GPU)
 ```
 
-Every pose with `rich_rider` set then gets that glTF character, skinned and toon-shaded with an outline, in
-place of the built-in jockey's body while mounted (saddle and held props stay; a jockey on foot keeps the
-built-in figure). It is drawn inside the main and mirror passes (same depth buffer, MSAA, fog and sun), after
-the instanced meshes and before the sky, sits in the jockey's frame anchored by its `hips` joint, and plays
-its `Ride` clip by gait phase (one loop = two steps). Without a loaded character the flag does nothing.
+After `load_nostrich`, every ostrich is drawn as the Nostrich (`assets/nostrich/*.glb`, compiled in): the rigged
+bird and its kit, skinned and toon-shaded with an outline, in the main and mirror passes (same depth buffer,
+MSAA, fog and sun; opaque after the instanced meshes and before the sky, the goggle lenses after the sky). The
+lowest tier (`Quality::Battery`) and a pose with `hide_head` (first person) keep the procedural bird, and so
+does a renderer that never loaded it: those frames are exactly the procedural ones.
+
+- Motion: the procedural rig's root (position, yaw, lean, slope pitch, tumble, knock-offs, flips, `scale`)
+  places the bird at 0.85 game metres per Nostrich unit; its speed lean pitches the `body` bone. The legs play
+  `Run` by `gait_phase` (one loop = two steps), `Idle` when stopped and `Jump` by `tuck`, blended by speed and
+  tuck (no per-racer state). `look_back`, `bash` and the neck's reach at speed turn the neck and head bones.
+- Look: feathers take `body` (tint slot 0), the kit takes `kit` (`Kit { head, eyes, neck, cloth, colour }`;
+  `KIT_HEADS`, `KIT_EYES`, `KIT_NECKS`, `KIT_CLOTHS`, `KIT_COLOURS`; `Kit::varied(seed)` for bots).
+- Riders: with `load_rich_rider` too, every pose with `rich_rider` set gets that glTF character on the saddle
+  (`anchor_saddle` + 0.3189 Nostrich units up, scale 1.21, its `Ride` clip by gait phase), in the jockey's frame,
+  so throws, tumbles and remount leaps work as for the built-in jockey; held props stay, and a jockey on foot
+  keeps the built-in figure. Without it the built-in jockey sits on the same saddle. Without the Nostrich the
+  rich rider is not drawn.
+- Flames, shells and laser glows follow the Nostrich; `turbo_fx` (the leg wheel) and the public
+  `head_transform`, `eye_positions`, `foot_positions`, `first_person_eye` stay the procedural bird's
+  (`nostrich_head` gives the drawn head and eyes).
+
 `character` itself (`CharacterAsset`, `CharacterRenderer`, `CharView`) knows nothing of races and can draw
 into any pass with matching colour and depth formats, or standalone (`examples/charview.rs`).
 
@@ -92,11 +109,11 @@ capture::{Offscreen, SHOT_FORMAT}     // headless target + RGBA read-back (write
 `FrameScene` (Default = empty scene, fog_scale 1):
 `camera: Camera { eye, target, up, fov_y (rad), near, far }`, `time`, `ostriches: Vec<OstrichPose>`, `coins: Vec<CoinInst { pos, spin, visible }>`, `targets: Vec<TargetInst { pos, alive, hit_flash }>`, `projectiles: Vec<Projectile { kind: Egg|HunterEgg, pos, yaw }>`, `hazards: Vec<Hazard { pos }>` (cactus, pos = base), `beams: Vec<Beam { from, to, width, color, intensity }>`, `shields: Vec<Shield { pos, radius, alpha, aura }>`, `emitters: Vec<Emitter>`, `bursts: Vec<Burst>`, `mirror: Option<MirrorView>`, `shake: Vec3`, `fog_scale: f32`.
 
-`OstrichPose { pos (ground point under the body), yaw, visual_yaw (body offset relative to yaw = drift angle), lean (roll, + = right), pitch (+ = nose down), gait_phase (1.0 = two steps), speed, airborne, tuck 0..1, bash -1..1 (+ = right), look_back 0..1, laser_on, spin, trick_flip 0..1, scale, wheel 0..1, drift_tier 0..3, trumping, body, neck, legs, beak, accent, accessory, hide_head }`.
+`OstrichPose { pos (ground point under the body), yaw, visual_yaw (body offset relative to yaw = drift angle), lean (roll, + = right), pitch (+ = nose down), gait_phase (1.0 = two steps), speed, airborne, tuck 0..1, bash -1..1 (+ = right), look_back 0..1, laser_on, spin, trick_flip 0..1, scale, wheel 0..1, drift_tier 0..3, trumping, body, neck, legs, beak, accent, accessory, hide_head, rich_rider, kit }`.
 
 `wheel` forces the Sonic leg wheel at any speed (the speed-driven wheel above ~36 m/s is unchanged; the larger of the two wins). Set it from the presenter: ease towards 1 while drifting (about 0.12 s in, 0.25 s out) and hold 1 while trumping. The wheel turns at 5 rev/s or more at any speed (a whole number of turns per `gait_phase` cycle, so keep feeding the sim's gait phase), and the effects are louder than for plain speed: five ghost legs, a denser ring, a bright disc. `drift_tier` (same 0..3 as the emitter) tints the ring, disc glints and streaks blue, orange or purple; tier 0 keeps the leg colour. `trumping` (Laser Trump) forces a full wheel, pitches the body forward, and draws a flickering green-white laser beam 8 m long straight back from the tail along `yaw`, with a glare at the source; the particle system also streams green gas puffs and bright motes from the tail (no emitter needed).
 `Accessory::{None, Scarf, Goggles, Crown, StarHeadband, VikingHelmet, Mohawk, ChainShades, Cap}`.
-`hide_head` hides skull, eyes and head accessories (first person); the beak stays. `rich_rider` asks for the loaded rich rider (feature `characters`).
+`hide_head` hides skull, eyes and head accessories (first person); the beak stays. `rich_rider` asks for the loaded rich rider and `kit` dresses the Nostrich (feature `characters`).
 
 `Emitter { racer (index into ostriches), dust 0..1+, dust_color, drift_tier 0..3 (1 blue, 2 orange, 3 purple), drifting, wheel 0..1, offroad, boost, burning }`. `wheel` (same value as `OstrichPose::wheel`) adds a big dust plume from the wheel, about twice the plain drifting dust again with larger puffs, thrown back and out of the turn (the side opposite `OstrichPose::lean`, random when upright); it needs `dust` > 0, so none in the air.
 `Burst { kind: TargetShatter|CoinSparkle|HitPuff|LandingDust|Lightning, pos, count }`.

@@ -185,6 +185,12 @@ Android: `tools/build-apk.sh` packs `assets-local/characters/rider.glb` into the
 `CHARACTERS=0` builds without the feature and packs nothing). The switch is the system
 property `debug.stampede.rich_rider` (`adb shell setprop debug.stampede.rich_rider all`,
 then restart the game; unset means `player`).
+The Nostrich (our own bird, compiled in) is drawn wherever an ostrich is, except on the
+Low tier and in first person; `STAMPEDE_RICH_BIRD=off` (Android: `debug.stampede.rich_bird`)
+keeps the procedural bird and the built-in jockeys everywhere, frame for frame as before.
+The player's kit (head, eyes, neck, saddle cloth, colour) is chosen on the wardrobe's Kit
+tab and kept in `profile.json` as `kit`; other racers wear `present::racer_kit(seat,
+character, ostrich attire)`, since kit choices are not sent over the network.
 
 ## Lifecycle notes (ported, do not undo)
 
