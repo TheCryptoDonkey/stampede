@@ -872,6 +872,9 @@ impl RaceScreen {
         let fp = view == CameraView::FirstPerson;
         let mut poses = self.pres.poses(&v, dt, fp.then_some(watch));
         super::rich::flag(&mut poses, self.seat);
+        if let Some(me) = poses.get_mut(self.seat) {
+            me.kit = ctx.profile.kit.into();
+        }
         let r = &v.racers[self.seat];
         let rw = &v.racers[watch];
         let mut lp = poses[watch];

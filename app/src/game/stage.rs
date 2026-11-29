@@ -576,6 +576,7 @@ fn paint_garage(st: &mut StageState, pass: &mut ScenePass, character: u8, attire
     let mut p = character_pose(character);
     super::present::apply_variant(&mut p, character, attire[0]);
     p.rider = character;
+    p.kit = crate::platform::data_dir::player_kit();
     p.attire = [attire[1], attire[2]];
     p.accessory = match attire[1] { 1 => race_render::Accessory::Scarf,
         2 => race_render::Accessory::Crown, 3 => race_render::Accessory::Goggles, _ => p.accessory };
@@ -604,9 +605,12 @@ fn paint_podium(st: &mut StageState, pass: &mut ScenePass, top3: [Option<u8>; 3]
     let mut poses = Vec::new();
     let offs = [0.0f32, 2.7, -2.7];
     let mut scene = FrameScene { time: t, fog_scale: 0.25, ..Default::default() };
+    // The steps carry characters, not seats: the first step of the player's own ostrich wears the profile kit.
+    let mine = top3.iter().position(|c| *c == Some(crate::platform::data_dir::local_character()));
     for k in 0..3 {
         let Some(character) = top3[k] else { continue };
         let mut p = character_pose(character);
+        p.kit = if mine == Some(k) { crate::platform::data_dir::player_kit() } else { super::present::racer_kit(k, character, 0) };
         let base = spot.pos + spot.right * offs[k];
         p.pos = Vec3::new(base.x, base.y + PODIUM_H[k], base.z);
         p.yaw = yaw_of(-fwd) + (t * 0.9 + k as f32).sin() * 0.12;

@@ -528,6 +528,30 @@ pub fn wear_attire(p: &mut Profile, character: u8, slot: usize, id: u8) -> Resul
     Ok(price)
 }
 
+/// The kit slots in wardrobe order: name and the choices each offers (the kit colour last).
+pub const KIT_SLOTS: [(&str, &[&str]); 5] = [
+    ("Head", &race_render::KIT_HEADS),
+    ("Eyes", &race_render::KIT_EYES),
+    ("Neck", &race_render::KIT_NECKS),
+    ("Saddle", &race_render::KIT_CLOTHS),
+    ("Colour", &[]),
+];
+
+/// The kit piece in `slot` (a [`KIT_SLOTS`] index; out of range reads 0).
+pub fn kit_choice(p: &Profile, slot: usize) -> u8 {
+    let k = &p.kit;
+    [k.head, k.eyes, k.neck, k.cloth, k.colour].get(slot).copied().unwrap_or(0)
+}
+
+/// Set the kit piece in `slot` to `value` (wrapped into the slot's table). Free and cosmetic.
+pub fn set_kit(p: &mut Profile, slot: usize, value: i32) {
+    let n = if slot == 4 { race_render::KIT_COLOURS.len() } else { KIT_SLOTS.get(slot).map_or(0, |s| s.1.len()) } as i32;
+    if n == 0 { return; }
+    let v = value.rem_euclid(n) as u8;
+    let k = &mut p.kit;
+    match slot { 0 => k.head = v, 1 => k.eyes = v, 2 => k.neck = v, 3 => k.cloth = v, _ => k.colour = v }
+}
+
 /// "1,840" style number.
 pub fn grouped(n: u64) -> String {
     let s = n.to_string();
@@ -578,6 +602,24 @@ mod attire_tests {
         assert_eq!(wear_attire(&mut p, character, 0, 1), Ok(0));
         assert_eq!(p.progress.sats, 45, "wearing an owned accessory is free");
         assert_eq!(wear_attire(&mut p, character, 1, 200), Err(BuyError::NotForSale));
+    }
+
+    #[test]
+    fn kit_choices_are_free_and_wrap_round_each_table() {
+        let mut p = Profile::default();
+        assert_eq!(kit_choice(&p, 0), 0);
+        let head = kit_choice(&p, 0) as i32;
+        set_kit(&mut p, 0, head - 1);
+        assert_eq!(kit_choice(&p, 0), 4, "before None comes the last head");
+        set_kit(&mut p, 4, 8);
+        assert_eq!(kit_choice(&p, 4), 0, "after the last colour comes the first");
+        set_kit(&mut p, 1, 2);
+        set_kit(&mut p, 9, 1);
+        assert_eq!((p.kit.eyes, p.progress.sats), (2, 0));
+        for (slot, (_, names)) in KIT_SLOTS.iter().enumerate().take(4) {
+            set_kit(&mut p, slot, names.len() as i32 - 1);
+            assert_eq!(kit_choice(&p, slot) as usize, names.len() - 1);
+        }
     }
 
     #[test]

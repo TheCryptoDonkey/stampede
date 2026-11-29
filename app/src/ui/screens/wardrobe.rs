@@ -1,13 +1,17 @@
-//! Ostrich accessories and jockey attire, bought with banked race Bitcoin.
+//! Ostrich accessories and jockey attire, bought with banked race Bitcoin, and the
+//! Nostrich's free kit (head, eyes, neck, saddle cloth, colour) on a second tab.
 
 use super::{common, Ctx, Screen, Transition};
 use crate::render::ScenePass;
+use crate::ui::icons::Icon;
 use crate::ui::{feedback, progress, theme, widgets};
-use egui::{pos2, vec2, Align2, Rect};
+use egui::{pos2, vec2, Align2, Color32, Rect};
 
 pub struct WardrobeScreen {
     t: f32,
     yaw: f32,
+    /// 0 = bought attire, 1 = the free kit.
+    tab: u8,
     stage: common::StagePaint,
 }
 
@@ -16,6 +20,7 @@ impl WardrobeScreen {
         Self {
             t: 0.0,
             yaw: 0.5,
+            tab: 0,
             stage: Default::default(),
         }
     }
@@ -68,7 +73,20 @@ impl Screen for WardrobeScreen {
                 theme::ui_bold(15.0),
                 theme::GOLD,
             );
+            let tab_btn = |x: f32| Rect::from_center_size(pos2(x, body.top() + 10.0), vec2(66.0, 26.0));
+            for (i, name) in ["Attire", "Kit"].into_iter().enumerate() {
+                let r = tab_btn(body.right() - 33.0 - (1 - i) as f32 * 72.0);
+                let btn = widgets::Btn::new(name).size(12.0).selected(self.tab == i as u8);
+                if widgets::button(ui, r, &format!("wardrobe-tab-{i}"), &btn).clicked() && self.tab != i as u8 {
+                    feedback::tap(ctx);
+                    self.tab = i as u8;
+                }
+            }
+            if self.tab == 1 {
+                kit_rows(ui, ctx, &p, left, body.right() - left, y, body.height());
+            }
             for slot in 0..2 {
+                if self.tab != 0 { break; }
                 let x = left + slot as f32 * (width + 12.0);
                 p.text(
                     pos2(x, y - 20.0),
@@ -117,5 +135,51 @@ impl Screen for WardrobeScreen {
             );
         });
         out
+    }
+}
+
+/// The kit tab: one row per slot with previous / next taps (the colour row is eight swatches).
+/// Every tap changes the profile kit and saves it; kit pieces cost nothing.
+fn kit_rows(ui: &mut egui::Ui, ctx: &mut Ctx, p: &egui::Painter, left: f32, width: f32, y: f32, body_h: f32) {
+    let height = ((body_h - 83.0) / 5.0).clamp(30.0, 52.0);
+    p.text(pos2(left, y - 20.0), Align2::LEFT_CENTER, "KIT", theme::ui_bold(12.0), theme::TEXT);
+    let label_w = 70.0;
+    let arrow_w = 40.0;
+    for (slot, (title, names)) in progress::KIT_SLOTS.iter().enumerate() {
+        let row = Rect::from_min_size(pos2(left, y + slot as f32 * height), vec2(width, height - 5.0));
+        let cur = progress::kit_choice(ctx.profile, slot);
+        p.text(pos2(row.left() + 4.0, row.center().y), Align2::LEFT_CENTER, *title, theme::ui_bold(12.0), theme::TEXT_DIM);
+        let mut change = None;
+        if slot < 4 {
+            let prev = Rect::from_min_size(pos2(row.left() + label_w, row.top()), vec2(arrow_w, row.height()));
+            let next = Rect::from_min_size(pos2(row.right() - arrow_w, row.top()), vec2(arrow_w, row.height()));
+            if widgets::button(ui, prev, &format!("wardrobe-kit-{slot}-prev"), &widgets::Btn::new("").icon(Icon::ChevronLeft)).clicked() {
+                change = Some(cur as i32 - 1);
+            }
+            if widgets::button(ui, next, &format!("wardrobe-kit-{slot}-next"), &widgets::Btn::new("").icon(Icon::ChevronRight)).clicked() {
+                change = Some(cur as i32 + 1);
+            }
+            let name = names.get(cur as usize).copied().unwrap_or("None");
+            p.text(pos2((prev.right() + next.left()) * 0.5, row.center().y), Align2::CENTER_CENTER, name, theme::ui_bold(14.0), theme::TEXT);
+        } else {
+            let gap = 5.0;
+            let n = race_render::KIT_COLOURS.len();
+            let x0 = row.left() + label_w;
+            let sw = (row.right() - x0 - gap * (n as f32 - 1.0)) / n as f32;
+            for (c, (name, rgb)) in race_render::KIT_COLOURS.iter().enumerate() {
+                let r = Rect::from_min_size(pos2(x0 + c as f32 * (sw + gap), row.top()), vec2(sw, row.height()));
+                let btn = widgets::Btn::new("").selected(c as u8 == cur);
+                if widgets::button(ui, r, &format!("wardrobe-kit-colour-{name}"), &btn).clicked() {
+                    change = Some(c as i32);
+                }
+                let col = Color32::from_rgb((rgb[0] * 255.0) as u8, (rgb[1] * 255.0) as u8, (rgb[2] * 255.0) as u8);
+                widgets::chip(p, r.center(), (sw.min(r.height()) * 0.5 - 6.0).max(5.0), col);
+            }
+        }
+        if let Some(v) = change {
+            progress::set_kit(ctx.profile, slot, v);
+            feedback::tap(ctx);
+            ctx.save_profile();
+        }
     }
 }
