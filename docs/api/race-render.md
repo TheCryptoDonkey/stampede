@@ -56,7 +56,8 @@ Feature `characters` (off by default here; the app turns it on, by default) pull
 ```rust
 fn load_nostrich(&mut self, device: &Device, queue: &Queue) -> bool        // false if it failed to decode
 fn load_rich_rider(&mut self, device: &Device, queue: &Queue, asset: &character::CharacterAsset) -> Option<RichRiderInfo>
-nostrich_head(pose: &OstrichPose) -> Option<(Mat4, [Vec3; 2])>            // head frame and eyes as drawn (no GPU)
+nostrich_head(pose: &OstrichPose, time: f32) -> Option<(Mat4, [Vec3; 2])> // head frame and eyes as drawn at scene time `time` (no GPU)
+fn draws_nostrich(&self, pose: &OstrichPose) -> bool                       // is this pose drawn as the Nostrich with the renderer's tier?
 ```
 
 After `load_nostrich`, every ostrich is drawn as the Nostrich (`assets/nostrich/*.glb`, compiled in): the rigged
@@ -84,7 +85,11 @@ does a renderer that never loaded it: those frames are exactly the procedural on
   streaks are shared with the procedural bird (`turbo_fx_with`).
 - Flames, shells and laser glows follow the Nostrich; the public
   `head_transform`, `eye_positions`, `foot_positions`, `first_person_eye` stay the procedural bird's
-  (`nostrich_head` gives the drawn head and eyes).
+  (`nostrich_head` gives the drawn head and eyes). Pass it the `FrameScene::time` the bird is drawn at: the Idle
+  clip bobs the head, so the beams and the mirror camera only start at the drawn eyes with the same time. Ask
+  `Renderer::draws_nostrich` whether to use it, rather than working out the tier again: the renderer's answer
+  covers the lowest tier, first person (`hide_head`) and a bird that failed to load. A scene is built before
+  `render`, so the tier it answers with is the last frame's.
 
 `character` itself (`CharacterAsset`, `CharacterRenderer`, `CharView`) knows nothing of races and can draw
 into any pass with matching colour and depth formats, or standalone (`examples/charview.rs`).
@@ -232,3 +237,24 @@ Everything below is render-side: the sim, race-core and the netcode never see it
 
 Budgets (busiest view, 8 racers): 36-49 draws and 75-158k triangles on the 8T; with the mirror up (desktop shots) 71-85 draws
 and 146-256k triangles. The decor (all of it, a whole lap) bakes to about 25k triangles per track.
+
+## Known limits (the Nostrich and rich riders)
+
+Follow-ups left open on purpose; none changes the frames or the game rules.
+
+- **Fallback tiers still pay for the bird.** On the lowest (Battery) tier the Nostrich is not drawn, but each
+  renderer has already decoded both GLBs and uploaded their textures, plus a 1024 x 256 RGBA32F joint texture
+  (4 MiB) sized for 256 instances where Stampede needs about 24 (`CharacterRenderer::with_capacity` would
+  shrink it). Loading could wait until the tier rises. The wardrobe's Kit tab has no gate either: it shows with
+  `STAMPEDE_RICH_BIRD=off`, without the feature and on the lowest tier, where the procedural bird ignores `Kit`
+  (and a free pick in the slot of a worn paid accessory takes that accessory off with nothing to replace it).
+- **Kit and character choice over the network.** Opponents get `Kit::varied` and the attire byte; their chosen kit
+  and any rich character are not sent. Only the local player's look is real.
+- **No level of detail.** Every Nostrich is drawn at full detail, however far away.
+- **No texture compression.** The Nostrich's and a rider's base colour are RGBA8 with mips.
+- **No contact shadows.** The blob shadow under the bird is the old one; the Nostrich casts none of its own.
+- **The foot still slides at top speed.** Thighs swing up to twice as far with speed, which holds the planted foot
+  to about 1.4 times its sweep at 32 m/s (it was 2.7); it does not stop. The stride comes from the simulation.
+- **The first-person own bird is still procedural.** `hide_head` keeps the procedural bird (and the built-in
+  jockeys) so the view from the skull is unchanged.
+
