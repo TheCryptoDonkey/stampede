@@ -190,6 +190,16 @@ impl CharacterAsset {
     /// Load a `.glb`/`.gltf`. Textures larger than `max_tex` are box-filtered down.
     pub fn load(path: &std::path::Path, max_tex: u32) -> Result<(CharacterAsset, LoadStats), String> {
         let (doc, buffers, images) = gltf::import(path).map_err(|e| e.to_string())?;
+        Self::from_gltf(doc, buffers, images, max_tex)
+    }
+
+    /// As [`load`](Self::load), from a self-contained `.glb` in memory (an Android asset).
+    pub fn load_bytes(glb: &[u8], max_tex: u32) -> Result<(CharacterAsset, LoadStats), String> {
+        let (doc, buffers, images) = gltf::import_slice(glb).map_err(|e| e.to_string())?;
+        Self::from_gltf(doc, buffers, images, max_tex)
+    }
+
+    fn from_gltf(doc: gltf::Document, buffers: Vec<gltf::buffer::Data>, images: Vec<gltf::image::Data>, max_tex: u32) -> Result<(CharacterAsset, LoadStats), String> {
         let get = |b: gltf::Buffer<'_>| Some(&buffers[b.index()].0[..]);
 
         let nodes_g: Vec<gltf::Node> = doc.nodes().collect();
@@ -553,14 +563,15 @@ struct Inst {
 #[derive(Clone, Copy, Debug)]
 pub struct CharLook {
     pub toon: bool,
-    /// Outline width in pixels at a 720 px tall target (scaled with the target height).
+    /// Outline width in pixels at a 720 px tall target (scaled with the target
+    /// height, never under 1 px so it holds in the mirror and at distance).
     pub outline_px: f32,
     pub outline_color: [f32; 3],
 }
 
 impl Default for CharLook {
     fn default() -> Self {
-        CharLook { toon: true, outline_px: 3.0, outline_color: [0.004, 0.003, 0.005] }
+        CharLook { toon: true, outline_px: 2.0, outline_color: [0.004, 0.003, 0.005] }
     }
 }
 
@@ -998,7 +1009,7 @@ impl CharacterRenderer {
             sun_color: c3(v.sun_color),
             amb_sky: c3(v.amb_sky),
             amb_ground: c3(v.amb_ground),
-            params: [if self.look.toon { 1.0 } else { 0.0 }, self.look.outline_px * h / 720.0, w, h],
+            params: [if self.look.toon { 1.0 } else { 0.0 }, (self.look.outline_px * h / 720.0).max(1.0), w, h],
             outline: c3(self.look.outline_color),
             fog: [v.fog_color[0], v.fog_color[1], v.fog_color[2], v.fog_density.max(0.0)],
             misc: [if v.encode_gamma { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],

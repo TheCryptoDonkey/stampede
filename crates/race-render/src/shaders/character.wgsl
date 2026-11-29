@@ -106,12 +106,16 @@ fn fs_main(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
     var col: vec3<f32>;
     if (g.params.x > 0.5) {
         // Toon: three flat light bands with narrow soft edges, flat ambient,
-        // a hard rim on the lit side.
+        // a hard rim on the lit side. The shadow band keeps a little sun so it
+        // reads as a lighter shade, not a dark one.
         let b1 = smoothstep(-0.06, 0.0, ndl);
         let b2 = smoothstep(0.50, 0.56, ndl);
-        let light = 0.50 * b1 + 0.22 * b2;
-        let amb = mix(g.amb_ground.rgb, g.amb_sky.rgb, 0.6) * 0.75;
+        let light = 0.10 + 0.42 * b1 + 0.22 * b2;
+        let amb = mix(g.amb_ground.rgb, g.amb_sky.rgb, 0.6) * 0.75 + vec3<f32>(0.045);
         col = base * (g.sun_color.rgb * light + amb);
+        // The lit shader's broad, cool fill (common.wgsl), so faces stay
+        // legible in shade and at night.
+        col = col + base * vec3<f32>(0.075, 0.085, 0.11) * max(dot(n, v), 0.0);
         let fres = 1.0 - clamp(dot(n, v), 0.0, 1.0);
         let rim = smoothstep(0.62, 0.68, fres) * smoothstep(0.0, 0.25, ndl);
         col = col + base * g.sun_color.rgb * rim * 0.35;
@@ -120,6 +124,7 @@ fn fs_main(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
         let diffuse = clamp((ndl + 0.22) / 1.22, 0.0, 1.0);
         let hemi = mix(g.amb_ground.rgb, g.amb_sky.rgb, n.y * 0.5 + 0.5);
         col = base * (g.sun_color.rgb * diffuse * 0.84 + hemi * 0.64 + vec3<f32>(0.045));
+        col = col + base * vec3<f32>(0.075, 0.085, 0.11) * max(dot(n, v), 0.0);
     }
     return finish(col, in.wpos);
 }
