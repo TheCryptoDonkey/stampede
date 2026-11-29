@@ -360,7 +360,7 @@ pub fn icons_dev() -> Box<dyn Screen> {
 
 // ---------------------------------------------------------------- track views ----
 
-/// A HUD-free look at a track for visual checks: `--shot stage_trk_<track>` with `STAMPEDE_VIEW=chase|grid|over|side|mill`
+/// A HUD-free look at a track for visual checks: `--shot stage_trk_<track>` with `STAMPEDE_VIEW=chase|grid|gridside|rider|riderside|riderfront|over|side|mill`
 /// (chase by default) and `--t` seconds of race (the grid view wants about 1.5, so the start lights are mid-count).
 /// A bot drives the player; it logs the renderer's draw calls and triangles for the frame.
 pub struct TrackView {
@@ -421,6 +421,17 @@ impl Screen for TrackView {
                 let f = forward(me.yaw);
                 let r = Vec3::new(f.z, 0.0, -f.x);
                 (me.pos + r * 2.1 + f * 1.5 + Vec3::Y * 2.5, me.pos + Vec3::Y * 1.85, 50.0, 1.0, 0)
+            }
+            // The player's rider close up, side on and from the front.
+            "riderside" => {
+                let f = forward(me.yaw);
+                let r = Vec3::new(f.z, 0.0, -f.x);
+                (me.pos + r * 3.4 + f * 0.5 + Vec3::Y * 2.2, me.pos + f * 0.5 + Vec3::Y * 1.75, 45.0, 1.0, 0)
+            }
+            "riderfront" => {
+                let f = forward(me.yaw);
+                let r = Vec3::new(f.z, 0.0, -f.x);
+                (me.pos + f * 3.6 + r * 0.4 + Vec3::Y * 2.3, me.pos + Vec3::Y * 1.8, 45.0, 1.0, 0)
             }
             "over" => {
                 let p = poses[first];

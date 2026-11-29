@@ -203,7 +203,7 @@ Everything below is render-side: the sim, race-core and the netcode never see it
   glowing edge lines at night; curbs on every corner (curvature above 0.006); boost pads get a pulsing halo (an additive glow
   sprite); ramps carry yellow chevrons (the pad pipeline with a negative `size.x`).
 - Dev: `RUST_LOG=race_render=debug` prints `RenderStats` per frame; `world baked` logs the static and decor triangles.
-  Shots: `--shot stage_trk_<track>` (HUD-free; `STAMPEDE_VIEW=chase|grid|gridside|rider|over|side|mill`, `mill` shows the Paddock windmill, `gridside` and `rider` frame the player's ostrich side on and its rider close up; `STAMPEDE_MIRROR=1` for the mirror pass).
+  Shots: `--shot stage_trk_<track>` (HUD-free; `STAMPEDE_VIEW=chase|grid|gridside|rider|riderside|riderfront|over|side|mill`, `mill` shows the Paddock windmill, `gridside` and `rider` frame the player's ostrich side on and its rider close up (`riderside`, `riderfront`: closer, side on and from the front); `STAMPEDE_MIRROR=1` for the mirror pass).
 
 Budgets (busiest view, 8 racers): 36-49 draws and 75-158k triangles on the 8T; with the mirror up (desktop shots) 71-85 draws
 and 146-256k triangles. The decor (all of it, a whole lap) bakes to about 25k triangles per track.
