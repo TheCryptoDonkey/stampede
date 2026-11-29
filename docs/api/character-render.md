@@ -60,7 +60,7 @@ use character_render::{CharacterAsset, CharacterRenderer, CharDraw, CharView, Ch
 | `ensure_samples(device, samples)` | Build the pipelines for this MSAA sample count (1 or 4). Call before the first `draw` at that count. |
 | `load(device, queue, &asset) -> usize` | Upload an asset once (with its tint slots); the id goes in `CharDraw::asset`. |
 | `prepare(queue, draws: &[CharDraw])` | This frame's instances (at most `capacity()`; the rest are dropped). Group adjacent instances of one asset, outline and parts. |
-| `set_view(queue, view: usize, &CharView)` | Camera and light for one view index. |
+| `set_view(&mut self, queue, view: usize, &CharView)` | Camera and light for one view index (it keeps the camera position for sorting blended primitives, hence `&mut self`; the renderer is `Send + Sync`). |
 | `draw(pass, view, samples) -> (draw_calls, triangles)` | `draw_opaque` then `draw_blended`, into a pass you own, sharing its colour and depth. Rebind your own group 0 afterwards. |
 | `draw_opaque(pass, view, samples)` | Opaque and masked primitives and outlines; depth tested and written. |
 | `draw_blended(pass, view, samples)` | `BLEND` primitives: no depth writes, no outline, instances back to front from the view's camera. After all opaque drawing. |
@@ -104,6 +104,8 @@ calling `load` (Stampede does: SHA-256 against a manifest compiled in, then pars
 
 - 256 joints per character (`CharacterRenderer::load` panics beyond that; `CharacterAsset::load` accepts up to 65535);
   `capacity()` instances per frame.
+- One instance buffer, joint texture and set of per-view uniforms: two `prepare` calls before one `submit` overwrite
+  each other.
 - Two tint slots. Only the first 64 parts can be left out of a draw.
 - Base colour only; one skinning set; `CUBICSPLINE` keys without tangents.
 - Blended primitives cost one draw per instance; primitives within one instance are not sorted.

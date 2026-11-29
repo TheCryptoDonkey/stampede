@@ -537,7 +537,7 @@ impl Characters {
         self.gpu.prepare(queue, &draws);
     }
 
-    pub fn set_view(&self, queue: &wgpu::Queue, view: usize, v: &CharView) {
+    pub fn set_view(&mut self, queue: &wgpu::Queue, view: usize, v: &CharView) {
         self.gpu.set_view(queue, view, v);
     }
 

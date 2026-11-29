@@ -1,7 +1,7 @@
 //! Hand-made bad files: the loader must answer `Err`, never panic or run away.
 //! Each case starts from one valid single-triangle model and breaks one thing.
 
-use character_render::{CharacterAsset, MAX_SOURCE_IMAGE_PX};
+use character_render::{CharacterAsset, CharacterRenderer, MAX_SOURCE_IMAGE_PX};
 
 /// Binary layout: positions (36 bytes), u16 indices (6, padded to 8), JOINTS_0 as u8 x4 (12),
 /// WEIGHTS_0 as f32 x4 (48): 104 bytes. An optional extra blob follows (an image).
@@ -237,4 +237,12 @@ fn load_refuses_files_outside_the_models_directory() {
     }
     // A data URI is read in place, so a short one is the usual buffer-length error.
     assert!(try_uri("data:application/octet-stream;base64,AAAA").is_err());
+}
+
+/// What is `Send + Sync` is part of the API: a game may keep these behind an `Arc` or in a framework resource.
+#[test]
+fn the_asset_and_the_renderer_are_send_and_sync() {
+    fn both<T: Send + Sync>() {}
+    both::<CharacterAsset>();
+    both::<CharacterRenderer>();
 }

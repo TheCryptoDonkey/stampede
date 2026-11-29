@@ -170,6 +170,9 @@ The public API takes and returns these types, so the consumer must use the same 
 
 glTF is read with `gltf` 1.4 (`import`, `utils`, `names`; not exposed in the API).
 
+`CharacterAsset` and `CharacterRenderer` are `Send + Sync`. `CharacterRenderer::set_view` takes `&mut self` (it
+remembers each view's camera position for sorting blended primitives). There is one instance buffer, one joint texture and one set of per-view
+uniforms: two `prepare` calls before one `submit` overwrite each other.
 
 ## Supported glTF subset
 

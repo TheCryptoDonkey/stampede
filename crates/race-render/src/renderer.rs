@@ -1308,8 +1308,11 @@ impl Renderer {
             let gl = self.globals(&mcam, m_aspect, scene.time, (MIRROR_W, MIRROR_H), scene.fog_scale, scene.start_lights);
             queue.write_buffer(&slot.globals_mirror, 0, bytemuck::bytes_of(&gl));
             #[cfg(feature = "characters")]
-            if let Some(r) = &self.chars {
-                r.set_view(queue, 1, &self.char_view(&mcam, m_aspect, (MIRROR_W, MIRROR_H), scene.fog_scale));
+            {
+                let mirror_view = self.char_view(&mcam, m_aspect, (MIRROR_W, MIRROR_H), scene.fog_scale);
+                if let Some(r) = self.chars.as_mut() {
+                    r.set_view(queue, 1, &mirror_view);
+                }
             }
             let pc = PassCam { planes: frustum_planes(&mcam.view_proj(m_aspect)), pos: mcam.eye, max_dist: mcam.far };
             let mt = self.mirror.as_ref().unwrap();

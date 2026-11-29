@@ -1178,7 +1178,7 @@ pub struct CharacterRenderer {
     /// This frame's instance origins (for sorting blended primitives).
     inst_pos: Vec<Vec3>,
     /// Each view's camera position, kept for the back-to-front sort.
-    view_cam: Vec<std::cell::Cell<Vec3>>,
+    view_cam: Vec<Vec3>,
     targets: Option<Targets>,
     pub look: CharLook,
     joint_scratch: Vec<f32>,
@@ -1357,7 +1357,7 @@ impl CharacterRenderer {
             assets: Vec::new(),
             runs: Vec::new(),
             inst_pos: Vec::new(),
-            view_cam: (0..views.max(1)).map(|_| std::cell::Cell::new(Vec3::ZERO)).collect(),
+            view_cam: vec![Vec3::ZERO; views.max(1)],
             targets: None,
             look: CharLook::default(),
             joint_scratch: Vec::new(),
@@ -1537,7 +1537,7 @@ impl CharacterRenderer {
     }
 
     /// Set view `view`'s camera and light for this frame.
-    pub fn set_view(&self, queue: &wgpu::Queue, view: usize, v: &CharView) {
+    pub fn set_view(&mut self, queue: &wgpu::Queue, view: usize, v: &CharView) {
         let (w, h) = (v.target_px.0.max(1) as f32, v.target_px.1.max(1) as f32);
         let c3 = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
         let g = Globals {
@@ -1554,7 +1554,7 @@ impl CharacterRenderer {
         };
         let view = view.min(self.globals.len() - 1);
         queue.write_buffer(&self.globals[view], 0, bytemuck::bytes_of(&g));
-        self.view_cam[view].set(v.cam_pos);
+        self.view_cam[view] = v.cam_pos;
     }
 
     /// Record the prepared instances into `pass` as seen from `view`: the
@@ -1618,7 +1618,7 @@ impl CharacterRenderer {
     pub fn draw_blended(&self, pass: &mut wgpu::RenderPass<'_>, view: usize, samples: u32) -> (u32, u64) {
         let Some(pipes) = self.pipes.iter().find(|p| p.samples == samples) else { return (0, 0) };
         let view = view.min(self.bg0.len() - 1);
-        let cam = self.view_cam[view].get();
+        let cam = self.view_cam[view];
         let mut order: Vec<(f32, usize, u32)> = Vec::new();
         for (r, run) in self.runs.iter().enumerate() {
             if self.assets[run.asset].prims.iter().any(|p| p.alpha == AlphaMode::Blend && p.selected(run.parts)) {
