@@ -1,11 +1,15 @@
-//! Spike: rich characters loaded from glTF binary files (feature `characters`).
+//! Rich characters loaded from glTF binary files (feature `characters`).
 //!
 //! CPU side: [`CharacterAsset::load`] reads meshes, base colour (factor and
 //! texture), skins and animation clips; [`CharacterAsset::pose`] samples a clip
 //! and returns the joint palette (one matrix per joint, model space).
 //! GPU side: [`CharacterRenderer`] draws many instances of loaded assets with
 //! vertex-shader skinning, toon (banded) or plain shading and an inverted-hull
-//! outline. It is separate from [`crate::Renderer`]: nothing there changes.
+//! outline, either inside a pass another renderer owns (sharing its colour and
+//! depth targets) or on its own.
+//!
+//! Nothing here knows about races, tracks or ostriches: the game's glue
+//! (`rich_rider.rs`) places the characters.
 //!
 //! GLES 3 rules kept: no storage buffers, no `instance_index`, no dynamic
 //! offsets. Joint palettes live in an `Rgba32Float` texture (one row per
@@ -18,8 +22,6 @@
 use glam::{Mat4, Quat, Vec3, Vec4};
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
-
-use crate::types::Camera;
 
 // ------------------------------------------------------------------ CPU ----
 
@@ -59,6 +61,7 @@ pub struct Image {
 
 #[derive(Clone, Debug)]
 struct Node {
+    name: Option<String>,
     parent: Option<usize>,
     t: Vec3,
     r: Quat,
@@ -194,7 +197,7 @@ impl CharacterAsset {
             .iter()
             .map(|n| {
                 let (t, r, s) = n.transform().decomposed();
-                Node { parent: None, t: Vec3::from(t), r: Quat::from_array(r), s: Vec3::from(s) }
+                Node { name: n.name().map(str::to_string), parent: None, t: Vec3::from(t), r: Quat::from_array(r), s: Vec3::from(s) }
             })
             .collect();
         for n in &nodes_g {
@@ -416,6 +419,22 @@ impl CharacterAsset {
         sel.parse::<usize>().ok().filter(|&i| i < self.clips.len()).or_else(|| self.clips.iter().position(|c| c.name.eq_ignore_ascii_case(sel)))
     }
 
+    /// Model-space position of the node called `name` in the authored rest
+    /// pose (for a joint: where its bone starts), the space [`Self::rest_bounds`] is in.
+    pub fn node_rest_position(&self, name: &str) -> Option<Vec3> {
+        let target = self.nodes.iter().position(|n| n.name.as_deref() == Some(name))?;
+        let mut global = vec![Mat4::IDENTITY; self.nodes.len()];
+        for &i in &self.order {
+            let n = &self.nodes[i];
+            let m = Mat4::from_scale_rotation_translation(n.s, n.r, n.t);
+            global[i] = match n.parent {
+                Some(p) => global[p] * m,
+                None => m,
+            };
+        }
+        Some(global[target].w_axis.truncate())
+    }
+
     /// Joint palette for `clip` at time `t` (looped). `None` = the authored rest pose.
     pub fn pose(&self, clip: Option<usize>, t: f32, out: &mut Vec<Mat4>) {
         let mut local: Vec<(Vec3, Quat, Vec3)> = self.nodes.iter().map(|n| (n.t, n.r, n.s)).collect();
@@ -462,7 +481,7 @@ impl CharacterAsset {
             prims: vec![Prim { first: 0, count, material: 0 }],
             materials: vec![Material { base: [color[0], color[1], color[2], 1.0], texture: None, double_sided: false }],
             images: Vec::new(),
-            nodes: vec![Node { parent: None, t: Vec3::ZERO, r: Quat::IDENTITY, s: Vec3::ONE }],
+            nodes: vec![Node { name: None, parent: None, t: Vec3::ZERO, r: Quat::IDENTITY, s: Vec3::ONE }],
             order: vec![0],
             palette: vec![(0, Mat4::IDENTITY)],
             clips: Vec::new(),
@@ -501,7 +520,6 @@ fn sample(ch: &Channel, t: f32) -> Vec4 {
 
 // ------------------------------------------------------------------ GPU ----
 
-const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 const JOINT_TEX_W: u32 = 4 * 256; // up to 256 joints per character
 const MAX_INST: u32 = 256; // rows of the joint texture
 
@@ -517,6 +535,10 @@ struct Globals {
     /// x: 1 toon, 0 plain; y: outline width in px; z, w: target size.
     params: [f32; 4],
     outline: [f32; 4],
+    /// rgb fog colour (linear), w fog density (0: none).
+    fog: [f32; 4],
+    /// x: 1 = write gamma-encoded colour (a Unorm target), 0 = linear (an sRGB target).
+    misc: [f32; 4],
 }
 
 #[repr(C)]
@@ -531,6 +553,7 @@ struct Inst {
 #[derive(Clone, Copy, Debug)]
 pub struct CharLook {
     pub toon: bool,
+    /// Outline width in pixels at a 720 px tall target (scaled with the target height).
     pub outline_px: f32,
     pub outline_color: [f32; 3],
 }
@@ -538,6 +561,43 @@ pub struct CharLook {
 impl Default for CharLook {
     fn default() -> Self {
         CharLook { toon: true, outline_px: 3.0, outline_color: [0.004, 0.003, 0.005] }
+    }
+}
+
+/// One view of the frame (a camera and the light it sees). Colours are linear RGB.
+#[derive(Clone, Copy, Debug)]
+pub struct CharView {
+    pub view_proj: Mat4,
+    pub cam_pos: Vec3,
+    /// Towards the sun.
+    pub sun_dir: Vec3,
+    pub sun_color: [f32; 3],
+    pub amb_sky: [f32; 3],
+    pub amb_ground: [f32; 3],
+    pub fog_color: [f32; 3],
+    /// Exponential fog density per metre (0: no fog).
+    pub fog_density: f32,
+    /// Size of the target in pixels (the outline width follows its height).
+    pub target_px: (u32, u32),
+    /// The target stores gamma-encoded values in a Unorm format: encode in the shader.
+    pub encode_gamma: bool,
+}
+
+impl CharView {
+    /// The spike viewer's light: a warm sun, cool sky, no fog, linear output.
+    pub fn studio(view_proj: Mat4, cam_pos: Vec3, sun_dir: Vec3, target_px: (u32, u32)) -> CharView {
+        CharView {
+            view_proj,
+            cam_pos,
+            sun_dir,
+            sun_color: [1.25, 1.15, 1.0],
+            amb_sky: [0.42, 0.48, 0.62],
+            amb_ground: [0.30, 0.26, 0.20],
+            fog_color: [0.0; 3],
+            fog_density: 0.0,
+            target_px,
+            encode_gamma: false,
+        }
     }
 }
 
@@ -561,33 +621,55 @@ struct GpuAsset {
     vb: wgpu::Buffer,
     ib: wgpu::Buffer,
     prims: Vec<GpuPrim>,
-    joints: usize,
 }
 
+struct Pipes {
+    samples: u32,
+    lit: wgpu::RenderPipeline,
+    lit_ds: wgpu::RenderPipeline,
+    outline: wgpu::RenderPipeline,
+}
+
+/// A run of adjacent instances of one asset: one draw per primitive.
+struct Run {
+    asset: usize,
+    outline: bool,
+    first: u32,
+    end: u32,
+}
+
+/// Offscreen targets for [`CharacterRenderer::render`] (the standalone path).
 struct Targets {
     size: (u32, u32),
+    samples: u32,
     msaa: Option<wgpu::TextureView>,
     depth: wgpu::TextureView,
 }
 
+/// Draws skinned characters, either into a render pass someone else owns
+/// ([`prepare`](Self::prepare), [`set_view`](Self::set_view), [`draw`](Self::draw)),
+/// sharing its colour and depth targets, or on its own ([`render`](Self::render)).
 pub struct CharacterRenderer {
     format: wgpu::TextureFormat,
-    samples: u32,
-    toon_pipe: wgpu::RenderPipeline,
-    toon_pipe_ds: wgpu::RenderPipeline,
-    outline_pipe: wgpu::RenderPipeline,
-    globals: wgpu::Buffer,
+    depth_format: wgpu::TextureFormat,
+    module: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    pipes: Vec<Pipes>,
+    /// One uniform buffer and bind group per view: every `write_buffer` lands
+    /// before any pass of the submit runs, so views cannot share one.
+    globals: Vec<wgpu::Buffer>,
+    bg0: Vec<wgpu::BindGroup>,
     joint_tex: wgpu::Texture,
-    bg0: wgpu::BindGroup,
     mat_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     white: wgpu::TextureView,
     inst: wgpu::Buffer,
     assets: Vec<GpuAsset>,
+    runs: Vec<Run>,
     targets: Option<Targets>,
     pub look: CharLook,
     joint_scratch: Vec<f32>,
-    /// Draw calls and triangles of the last frame.
+    /// Draw calls and triangles of the last [`render`](Self::render).
     pub last_stats: (u32, u64),
 }
 
@@ -610,8 +692,9 @@ fn mips(img: &Image) -> Vec<Image> {
 }
 
 impl CharacterRenderer {
-    /// `samples` 1 or 4 (MSAA, resolved into the target).
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, samples: u32) -> CharacterRenderer {
+    /// `format` and `depth_format` are those of the passes it will draw into;
+    /// `views` is how many differently-placed cameras a frame may use (main, mirror, ...).
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, depth_format: wgpu::TextureFormat, views: usize) -> CharacterRenderer {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("char_shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/character.wgsl").into()),
@@ -669,41 +752,6 @@ impl CharacterRenderer {
             bind_group_layouts: &[Some(&bgl0), Some(&mat_bgl)],
             immediate_size: 0,
         });
-        let mk = |label: &str, vs: &str, fs: &str, cull: Option<wgpu::Face>| {
-            let buffers = vlayout();
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState { module: &module, entry_point: Some(vs), compilation_options: Default::default(), buffers: &buffers },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(fs),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-                }),
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: cull, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let toon_pipe = mk("char_lit", "vs_main", "fs_main", Some(wgpu::Face::Back));
-        let toon_pipe_ds = mk("char_lit_ds", "vs_main", "fs_main", None);
-        let outline_pipe = mk("char_outline", "vs_outline", "fs_outline", Some(wgpu::Face::Front));
-
-        let globals = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("char_globals"),
-            size: std::mem::size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let joint_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("char_joints"),
             size: wgpu::Extent3d { width: JOINT_TEX_W, height: MAX_INST, depth_or_array_layers: 1 },
@@ -715,14 +763,29 @@ impl CharacterRenderer {
             view_formats: &[],
         });
         let jv = joint_tex.create_view(&Default::default());
-        let bg0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("char_bg0"),
-            layout: &bgl0,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&jv) },
-            ],
-        });
+        let globals: Vec<wgpu::Buffer> = (0..views.max(1))
+            .map(|i| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(&format!("char_globals{i}")),
+                    size: std::mem::size_of::<Globals>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            })
+            .collect();
+        let bg0 = globals
+            .iter()
+            .map(|g| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("char_bg0"),
+                    layout: &bgl0,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: g.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&jv) },
+                    ],
+                })
+            })
+            .collect();
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("char_sampler"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -756,23 +819,63 @@ impl CharacterRenderer {
         let white = white_tex.create_view(&Default::default());
         CharacterRenderer {
             format,
-            samples,
-            toon_pipe,
-            toon_pipe_ds,
-            outline_pipe,
+            depth_format,
+            module,
+            layout,
+            pipes: Vec::new(),
             globals,
-            joint_tex,
             bg0,
+            joint_tex,
             mat_bgl,
             sampler,
             white,
             inst,
             assets: Vec::new(),
+            runs: Vec::new(),
             targets: None,
             look: CharLook::default(),
             joint_scratch: Vec::new(),
             last_stats: (0, 0),
         }
+    }
+
+    /// Build the pipelines for passes with `samples` MSAA samples (1 or 4), once.
+    pub fn ensure_samples(&mut self, device: &wgpu::Device, samples: u32) {
+        if self.pipes.iter().any(|p| p.samples == samples) {
+            return;
+        }
+        let mk = |label: &str, vs: &str, fs: &str, cull: Option<wgpu::Face>| {
+            let buffers = vlayout();
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&self.layout),
+                vertex: wgpu::VertexState { module: &self.module, entry_point: Some(vs), compilation_options: Default::default(), buffers: &buffers },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.module,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: self.format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: cull, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: self.depth_format,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let p = Pipes {
+            samples,
+            lit: mk("char_lit", "vs_main", "fs_main", Some(wgpu::Face::Back)),
+            lit_ds: mk("char_lit_ds", "vs_main", "fs_main", None),
+            outline: mk("char_outline", "vs_outline", "fs_outline", Some(wgpu::Face::Front)),
+        };
+        self.pipes.push(p);
     }
 
     /// Upload an asset; returns its handle for [`CharDraw::asset`].
@@ -837,12 +940,111 @@ impl CharacterRenderer {
             })
             .collect();
         assert!(a.joint_count() * 4 <= JOINT_TEX_W as usize, "too many joints");
-        self.assets.push(GpuAsset { vb, ib, prims, joints: a.joint_count() });
+        self.assets.push(GpuAsset { vb, ib, prims });
         self.assets.len() - 1
     }
 
-    fn ensure_targets(&mut self, device: &wgpu::Device, size: (u32, u32)) {
-        if self.targets.as_ref().is_some_and(|t| t.size == size) {
+    /// The most instances one frame can draw.
+    pub const MAX_INSTANCES: usize = MAX_INST as usize;
+
+    /// Upload this frame's instances and joint palettes (once per frame, for
+    /// every view). Instances of the same asset that are adjacent in `draws`
+    /// share one draw per primitive. Extra draws past [`Self::MAX_INSTANCES`] are dropped.
+    pub fn prepare(&mut self, queue: &wgpu::Queue, draws: &[CharDraw<'_>]) {
+        let draws = &draws[..draws.len().min(MAX_INST as usize)];
+        self.runs.clear();
+        if draws.is_empty() {
+            return;
+        }
+        // Joint palettes: one texture row per draw, four texels (columns) per joint.
+        let width = draws.iter().map(|d| d.palette.len() * 4).max().unwrap_or(4).clamp(4, JOINT_TEX_W as usize) as u32;
+        self.joint_scratch.clear();
+        self.joint_scratch.resize((width * 4) as usize * draws.len(), 0.0);
+        let mut insts = Vec::with_capacity(draws.len());
+        for (row, d) in draws.iter().enumerate() {
+            let o = row * (width * 4) as usize;
+            for (j, m) in d.palette.iter().take(width as usize / 4).enumerate() {
+                self.joint_scratch[o + j * 16..o + j * 16 + 16].copy_from_slice(&m.to_cols_array());
+            }
+            let t = d.tint;
+            insts.push(Inst { m: d.model.to_cols_array_2d(), tint: [t[0], t[1], t[2], row as f32] });
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &self.joint_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            bytemuck::cast_slice(&self.joint_scratch),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 16), rows_per_image: Some(draws.len() as u32) },
+            wgpu::Extent3d { width, height: draws.len() as u32, depth_or_array_layers: 1 },
+        );
+        queue.write_buffer(&self.inst, 0, bytemuck::cast_slice(&insts));
+        let mut i = 0;
+        while i < draws.len() {
+            let mut j = i + 1;
+            while j < draws.len() && draws[j].asset == draws[i].asset && draws[j].outline == draws[i].outline {
+                j += 1;
+            }
+            self.runs.push(Run { asset: draws[i].asset, outline: draws[i].outline, first: i as u32, end: j as u32 });
+            i = j;
+        }
+    }
+
+    /// Set view `view`'s camera and light for this frame.
+    pub fn set_view(&self, queue: &wgpu::Queue, view: usize, v: &CharView) {
+        let (w, h) = (v.target_px.0.max(1) as f32, v.target_px.1.max(1) as f32);
+        let c3 = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
+        let g = Globals {
+            view_proj: v.view_proj.to_cols_array_2d(),
+            cam_pos: v.cam_pos.extend(1.0).to_array(),
+            sun_dir: v.sun_dir.normalize_or_zero().extend(0.0).to_array(),
+            sun_color: c3(v.sun_color),
+            amb_sky: c3(v.amb_sky),
+            amb_ground: c3(v.amb_ground),
+            params: [if self.look.toon { 1.0 } else { 0.0 }, self.look.outline_px * h / 720.0, w, h],
+            outline: c3(self.look.outline_color),
+            fog: [v.fog_color[0], v.fog_color[1], v.fog_color[2], v.fog_density.max(0.0)],
+            misc: [if v.encode_gamma { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+        };
+        queue.write_buffer(&self.globals[view.min(self.globals.len() - 1)], 0, bytemuck::bytes_of(&g));
+    }
+
+    /// Record the prepared instances into `pass` as seen from `view`. The pass
+    /// must have `samples` samples ([`ensure_samples`](Self::ensure_samples) first)
+    /// and this renderer's colour and depth formats. Returns (draw calls, triangles).
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, view: usize, samples: u32) -> (u32, u64) {
+        let Some(pipes) = self.pipes.iter().find(|p| p.samples == samples) else { return (0, 0) };
+        if self.runs.is_empty() {
+            return (0, 0);
+        }
+        pass.set_bind_group(0, &self.bg0[view.min(self.bg0.len() - 1)], &[]);
+        let isz = std::mem::size_of::<Inst>() as u64;
+        let (mut calls, mut tris) = (0u32, 0u64);
+        for run in &self.runs {
+            let ga = &self.assets[run.asset];
+            pass.set_vertex_buffer(0, ga.vb.slice(..));
+            pass.set_vertex_buffer(1, self.inst.slice(run.first as u64 * isz..run.end as u64 * isz));
+            pass.set_index_buffer(ga.ib.slice(..), wgpu::IndexFormat::Uint32);
+            let n = run.end - run.first;
+            for p in &ga.prims {
+                pass.set_pipeline(if p.double_sided { &pipes.lit_ds } else { &pipes.lit });
+                pass.set_bind_group(1, &p.bg, &[]);
+                pass.draw_indexed(p.first..p.first + p.count, 0, 0..n);
+                calls += 1;
+                tris += (p.count / 3) as u64 * n as u64;
+            }
+            if run.outline && self.look.outline_px > 0.0 && self.look.toon {
+                pass.set_pipeline(&pipes.outline);
+                for p in &ga.prims {
+                    pass.set_bind_group(1, &p.bg, &[]);
+                    pass.draw_indexed(p.first..p.first + p.count, 0, 0..n);
+                    calls += 1;
+                    tris += (p.count / 3) as u64 * n as u64;
+                }
+            }
+        }
+        (calls, tris)
+    }
+
+    fn ensure_targets(&mut self, device: &wgpu::Device, size: (u32, u32), samples: u32) {
+        if self.targets.as_ref().is_some_and(|t| t.size == size && t.samples == samples) {
             return;
         }
         let mk = |format, samples, label| {
@@ -859,13 +1061,13 @@ impl CharacterRenderer {
                 })
                 .create_view(&Default::default())
         };
-        let msaa = (self.samples > 1).then(|| mk(self.format, self.samples, "char_msaa"));
-        let depth = mk(DEPTH, self.samples, "char_depth");
-        self.targets = Some(Targets { size, msaa, depth });
+        let msaa = (samples > 1).then(|| mk(self.format, samples, "char_msaa"));
+        let depth = mk(self.depth_format, samples, "char_depth");
+        self.targets = Some(Targets { size, samples, msaa, depth });
     }
 
-    /// Draw `draws` into `target` (cleared to `clear`, linear RGB). Instances of
-    /// the same asset that are adjacent in `draws` share one draw per primitive.
+    /// Standalone: draw `draws` from `view` into `target` (cleared to `clear`,
+    /// linear RGB) with its own depth buffer, `samples` 1 or 4 (resolved into the target).
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
@@ -873,60 +1075,24 @@ impl CharacterRenderer {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
-        size: (u32, u32),
-        camera: &Camera,
-        sun_dir: Vec3,
+        samples: u32,
+        view: &CharView,
         clear: [f32; 3],
         draws: &[CharDraw<'_>],
     ) {
-        assert!(draws.len() <= MAX_INST as usize);
-        self.ensure_targets(device, size);
-        let aspect = size.0 as f32 / size.1 as f32;
-        let vp = Mat4::perspective_rh(camera.fov_y, aspect, camera.near, camera.far) * Mat4::look_at_rh(camera.eye, camera.target, camera.up);
-        let g = Globals {
-            view_proj: vp.to_cols_array_2d(),
-            cam_pos: camera.eye.extend(1.0).to_array(),
-            sun_dir: sun_dir.normalize().extend(0.0).to_array(),
-            sun_color: [1.25, 1.15, 1.0, 0.0],
-            amb_sky: [0.42, 0.48, 0.62, 0.0],
-            amb_ground: [0.30, 0.26, 0.20, 0.0],
-            params: [if self.look.toon { 1.0 } else { 0.0 }, self.look.outline_px * size.1 as f32 / 720.0, size.0 as f32, size.1 as f32],
-            outline: [self.look.outline_color[0], self.look.outline_color[1], self.look.outline_color[2], 0.0],
-        };
-        queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
-
-        // Joint palettes: one texture row per draw, four texels (columns) per joint.
-        let width = draws.iter().map(|d| d.palette.len() * 4).max().unwrap_or(4).max(4) as u32;
-        self.joint_scratch.clear();
-        self.joint_scratch.resize((width * 4) as usize * draws.len().max(1), 0.0);
-        let mut insts = Vec::with_capacity(draws.len());
-        for (row, d) in draws.iter().enumerate() {
-            let o = row * (width * 4) as usize;
-            for (j, m) in d.palette.iter().enumerate() {
-                self.joint_scratch[o + j * 16..o + j * 16 + 16].copy_from_slice(&m.to_cols_array());
-            }
-            let t = d.tint;
-            insts.push(Inst { m: d.model.to_cols_array_2d(), tint: [t[0], t[1], t[2], row as f32] });
-        }
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo { texture: &self.joint_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            bytemuck::cast_slice(&self.joint_scratch),
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 16), rows_per_image: Some(draws.len().max(1) as u32) },
-            wgpu::Extent3d { width, height: draws.len().max(1) as u32, depth_or_array_layers: 1 },
-        );
-        if !insts.is_empty() {
-            queue.write_buffer(&self.inst, 0, bytemuck::cast_slice(&insts));
-        }
-
+        self.ensure_samples(device, samples);
+        self.ensure_targets(device, view.target_px, samples);
+        self.prepare(queue, draws);
+        self.set_view(queue, 0, view);
         let t = self.targets.as_ref().unwrap();
-        let (view, resolve) = match &t.msaa {
+        let (color, resolve) = match &t.msaa {
             Some(m) => (m, Some(target)),
             None => (target, None),
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("char_pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
+                view: color,
                 depth_slice: None,
                 resolve_target: resolve,
                 ops: wgpu::Operations {
@@ -941,40 +1107,8 @@ impl CharacterRenderer {
             }),
             ..Default::default()
         });
-        pass.set_bind_group(0, &self.bg0, &[]);
-        let isz = std::mem::size_of::<Inst>() as u64;
-        let (mut calls, mut tris) = (0u32, 0u64);
-        // Runs of the same asset (and outline flag).
-        let mut i = 0;
-        while i < draws.len() {
-            let mut j = i + 1;
-            while j < draws.len() && draws[j].asset == draws[i].asset && draws[j].outline == draws[i].outline {
-                j += 1;
-            }
-            let ga = &self.assets[draws[i].asset];
-            pass.set_vertex_buffer(0, ga.vb.slice(..));
-            pass.set_vertex_buffer(1, self.inst.slice(i as u64 * isz..j as u64 * isz));
-            pass.set_index_buffer(ga.ib.slice(..), wgpu::IndexFormat::Uint32);
-            let n = (j - i) as u32;
-            for p in &ga.prims {
-                pass.set_pipeline(if p.double_sided { &self.toon_pipe_ds } else { &self.toon_pipe });
-                pass.set_bind_group(1, &p.bg, &[]);
-                pass.draw_indexed(p.first..p.first + p.count, 0, 0..n);
-                calls += 1;
-                tris += (p.count / 3) as u64 * n as u64;
-            }
-            if draws[i].outline && self.look.outline_px > 0.0 && self.look.toon {
-                pass.set_pipeline(&self.outline_pipe);
-                for p in &ga.prims {
-                    pass.set_bind_group(1, &p.bg, &[]);
-                    pass.draw_indexed(p.first..p.first + p.count, 0, 0..n);
-                    calls += 1;
-                    tris += (p.count / 3) as u64 * n as u64;
-                }
-            }
-            let _ = ga.joints;
-            i = j;
-        }
-        self.last_stats = (calls, tris);
+        let stats = self.draw(&mut pass, 0, samples);
+        drop(pass);
+        self.last_stats = stats;
     }
 }

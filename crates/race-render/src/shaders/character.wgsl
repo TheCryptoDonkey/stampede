@@ -1,6 +1,7 @@
-// Spike: skinned characters with toon (banded) or plain shading and an
-// inverted-hull outline. Joint palettes are read from an Rgba32Float texture
-// (one row per instance, four texels per joint), GLES 3 friendly.
+// Skinned characters with toon (banded) or plain shading and an inverted-hull
+// outline. Joint palettes are read from an Rgba32Float texture (one row per
+// instance, four texels per joint), GLES 3 friendly. Fog and the output
+// encoding come from the view, so it can draw inside another renderer's pass.
 
 struct G {
     view_proj: mat4x4<f32>,
@@ -12,6 +13,10 @@ struct G {
     // x toon (1) or plain (0), y outline width px, zw target size
     params: vec4<f32>,
     outline: vec4<f32>,
+    // rgb fog colour (linear), w density
+    fog: vec4<f32>,
+    // x: 1 = write gamma-encoded colour, 0 = linear
+    misc: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: G;
@@ -62,6 +67,16 @@ fn skin_matrix(in: VIn) -> mat4x4<f32> {
     return model * s;
 }
 
+// Fog by distance to the camera, then the target's encoding.
+fn finish(col: vec3<f32>, wpos: vec3<f32>) -> vec4<f32> {
+    let f = 1.0 - exp(-g.fog.w * length(g.cam_pos.xyz - wpos));
+    var c = mix(col, g.fog.rgb, f);
+    if (g.misc.x > 0.5) {
+        c = pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    }
+    return vec4<f32>(c, 1.0);
+}
+
 fn xform_dir(m: mat4x4<f32>, n: vec3<f32>) -> vec3<f32> {
     // Fine for uniform scale, which is all the fitted characters use.
     return normalize((m * vec4<f32>(n, 0.0)).xyz);
@@ -106,12 +121,12 @@ fn fs_main(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
         let hemi = mix(g.amb_ground.rgb, g.amb_sky.rgb, n.y * 0.5 + 0.5);
         col = base * (g.sun_color.rgb * diffuse * 0.84 + hemi * 0.64 + vec3<f32>(0.045));
     }
-    // The target is sRGB: write linear colour.
-    return vec4<f32>(col, 1.0);
+    return finish(col, in.wpos);
 }
 
 struct OOut {
     @builtin(position) clip: vec4<f32>,
+    @location(0) wpos: vec3<f32>,
 };
 
 @vertex
@@ -127,10 +142,11 @@ fn vs_outline(in: VIn) -> OOut {
     let px = g.params.y;
     c = vec4<f32>(c.xy + cn / len * px * 2.0 / g.params.zw * c.w, c.z, c.w);
     o.clip = c;
+    o.wpos = wp.xyz;
     return o;
 }
 
 @fragment
 fn fs_outline(in: OOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(g.outline.rgb, 1.0);
+    return finish(g.outline.rgb, in.wpos);
 }

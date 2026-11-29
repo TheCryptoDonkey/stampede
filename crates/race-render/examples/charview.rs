@@ -8,7 +8,7 @@
 
 use glam::{Mat4, Vec3};
 use race_render::capture::Offscreen;
-use race_render::character::{CharDraw, CharacterAsset, CharacterRenderer};
+use race_render::character::{CharDraw, CharView, CharacterAsset, CharacterRenderer};
 use race_render::Camera;
 use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
@@ -106,6 +106,7 @@ type Placed = (Mat4, [f32; 3]);
 struct Ctx {
     gpu: Gpu,
     cr: CharacterRenderer,
+    msaa: u32,
     asset: CharacterAsset,
     ground: usize,
     clip: Option<usize>,
@@ -157,7 +158,8 @@ impl Ctx {
         }
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         let sun = Vec3::new(0.45, 0.8, 0.55);
-        self.cr.render(&self.gpu.device, &self.gpu.queue, &mut enc, &off.view, off.size, cam, sun, SKY, &draws);
+        let view = CharView::studio(cam.view_proj(off.size.0 as f32 / off.size.1 as f32), cam.eye, sun, off.size);
+        self.cr.render(&self.gpu.device, &self.gpu.queue, &mut enc, &off.view, self.msaa, &view, SKY, &draws);
         self.gpu.queue.submit(std::iter::once(enc.finish()));
     }
 
@@ -234,7 +236,7 @@ fn main() {
     println!("raw position bounds {:?}  rest-pose skinned bounds {:?}  fitted extent {:?}", asset.raw_bounds, asset.rest_bounds, asset.extent);
     let clip = anim.as_deref().map(|a| asset.clip_index(a).unwrap_or_else(|| panic!("no clip {a}")));
 
-    let mut cr = CharacterRenderer::new(&gpu.device, &gpu.queue, race_render::capture::SHOT_FORMAT, msaa);
+    let mut cr = CharacterRenderer::new(&gpu.device, &gpu.queue, race_render::capture::SHOT_FORMAT, wgpu::TextureFormat::Depth24Plus, 1);
     cr.look.toon = !plain;
     let t1 = Instant::now();
     cr.load(&gpu.device, &gpu.queue, &asset);
@@ -242,7 +244,7 @@ fn main() {
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
     println!("upload {:.0} ms", t1.elapsed().as_secs_f64() * 1e3);
     let adapter = gpu.adapter.clone();
-    let mut cx = Ctx { gpu, cr, asset, ground, clip, height, out, prefix, look_tag: if plain { "plain" } else { "toon" } };
+    let mut cx = Ctx { gpu, cr, msaa, asset, ground, clip, height, out, prefix, look_tag: if plain { "plain" } else { "toon" } };
 
     let (w, h) = (1280u32, 720u32);
     let aspect = w as f32 / h as f32;
