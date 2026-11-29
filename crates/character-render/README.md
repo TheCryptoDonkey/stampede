@@ -143,7 +143,8 @@ instance (one joint-texture row) per bird.
   `neck_1` … `neck_3` alone, and keep the gait phase convention if the clip runs.
 - Or export them in a second glTF with the same skeleton (same node names) and copy them in
   with `add_clips_from(&other)`: channels are matched by node name, and channels on nodes the
-  bird lacks are dropped.
+  bird lacks are dropped. That file must still hold a mesh (any small one), or `load` fails
+  with "no triangle meshes".
 - Or drive joints from code: `sample(None, ..)` (the rest pose) or any clip, then
   `rotate` / `set_rotation` / `set_translation` per frame.
 
