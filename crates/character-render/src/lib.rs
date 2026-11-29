@@ -517,6 +517,20 @@ impl CharacterAsset {
         self.palette_from(&global, out);
     }
 
+    /// Copy `other`'s clips into this asset, matching each channel's node by
+    /// name; channels on nodes this asset lacks (or unnamed ones) are dropped.
+    /// For clips exported in a second file with the same skeleton (that file
+    /// must still hold a mesh to load). Returns how many clips were added.
+    pub fn add_clips_from(&mut self, other: &CharacterAsset) -> usize {
+        let map: Vec<Option<usize>> = other.nodes.iter().map(|n| n.name.as_deref().and_then(|nm| self.node_index(nm))).collect();
+        let before = self.clips.len();
+        for c in &other.clips {
+            let channels = c.channels.iter().filter_map(|ch| map[ch.node].map(|node| Channel { node, ..ch.clone() })).collect();
+            self.clips.push(Clip { name: c.name.clone(), duration: c.duration, channels });
+        }
+        self.clips.len() - before
+    }
+
     /// The authored rest pose: every node's own translation, rotation and scale.
     pub fn rest_pose(&self) -> Pose {
         Pose { local: self.nodes.iter().map(|n| (n.t, n.r, n.s)).collect() }
@@ -1718,6 +1732,20 @@ mod tests {
         a.pose(None, 0.0, &mut rest);
         for (m, r) in pal.iter().zip(&rest) {
             assert!(m.abs_diff_eq(*r, 1e-5));
+        }
+    }
+
+    #[test]
+    fn clips_from_another_file_by_node_name() {
+        let mut a = rig();
+        let other = rig();
+        assert_eq!(a.add_clips_from(&other), 2);
+        assert_eq!(a.clips.len(), 4);
+        let (mut p, mut q) = (Pose::default(), Pose::default());
+        a.sample(Some(0), 0.4, &mut p);
+        a.sample(Some(2), 0.4, &mut q);
+        for n in 0..a.node_count() {
+            assert_eq!(p.local(n), q.local(n));
         }
     }
 
