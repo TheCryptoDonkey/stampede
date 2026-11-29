@@ -1,0 +1,16 @@
+# Community characters the game may draw as the player's rider (see app/src/game/rich.rs).
+#
+# The asset files themselves are never committed: they are third-party work, kept in
+# assets-local/characters/ (git-ignored) and packed into the APK by tools/build-apk.sh.
+# The game and the APK build both refuse a rider.glb whose SHA-256 is not listed here as
+# processed_sha256. The credit shown and logged comes from this file.
+#
+# source_sha256: the original download. processed_sha256: the file in the game (auto-rigged,
+# decimated, seated Ride clip, base colour only at 1024 px; made with ride.py).
+
+[[character]]
+name = "rootzoll"
+credit = "rootzoll, community character from https://join.600.wtf/"
+source_url = "https://blossom.bimcvp.com/81189f292bd92f6c24e3de9bd1c2ada7d6099bf2cb94e46a381b62f94836aa8b"
+source_sha256 = "81189f292bd92f6c24e3de9bd1c2ada7d6099bf2cb94e46a381b62f94836aa8b"
+processed_sha256 = "d101d4dc65d31b4744adb757cc15c8fcfdba9965fa2f0f9ba64430bf9d82fced"

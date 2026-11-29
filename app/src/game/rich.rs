@@ -1,18 +1,23 @@
-//! Rich riders: a rigged glTF character seated on an ostrich in place of the
-//! built-in jockey's body (cargo feature `characters`, off by default).
+//! Rich riders: a rigged glTF character seated on the player's ostrich in place
+//! of the built-in jockey's body (cargo feature `characters`, on by default).
 //!
+//! - On whenever a character is present, for the player, except on the lowest
+//!   graphics tier (the renderer keeps the built-in jockeys there). With no
+//!   character the game draws today's jockeys, byte for byte.
 //! - `STAMPEDE_RICH_RIDER=off|player|all` (read once, default `player`): who
 //!   rides rich. `off` is today's riders, for A/B timing; `all` gives every
 //!   racer the rich rider (a debug option for the 8-on-screen cost). On a
 //!   phone: `adb shell setprop debug.stampede.rich_rider off|player|all`, then
 //!   restart the game (`am force-stop`); the property lasts until a reboot.
-//! - The character is `rider.glb` with its sidecar `rider.json` (name, credit
-//!   and the source SHA-256), in `STAMPEDE_CHARACTERS_DIR` or else
+//! - The character is `rider.glb`, in `STAMPEDE_CHARACTERS_DIR` or else
 //!   `assets-local/characters/` under the working directory. That folder is
-//!   git-ignored: third-party characters never go into the repository. Without
-//!   the file, or without a readable sidecar, the game draws today's jockeys.
-//!   On Android both come from the APK's `assets/characters/`, which
-//!   `CHARACTERS=1 tools/build-apk.sh` packs from `assets-local/characters/`.
+//!   git-ignored: third-party characters never go into the repository. Only a
+//!   file whose SHA-256 is listed as `processed_sha256` in `assets/characters.toml`
+//!   (compiled in) is used, and the credit logged is the manifest's. Anything
+//!   else, or no file, and the game draws today's jockeys.
+//!   On Android the file comes from the APK's `assets/characters/`, which
+//!   `tools/build-apk.sh` packs from `assets-local/characters/` when it is
+//!   present and listed (`CHARACTERS=0` leaves it out).
 //! - Garage, podium and the attract race are left alone.
 
 use race_render::OstrichPose;
@@ -95,15 +100,60 @@ pub fn attach(renderer: &mut race_render::Renderer, device: &wgpu::Device, queue
 #[cfg(not(feature = "characters"))]
 pub fn attach(_renderer: &mut race_render::Renderer, _device: &wgpu::Device, _queue: &wgpu::Queue) {}
 
-/// The sidecar beside the character: who it is and where it came from.
+/// One community character in `assets/characters.toml`: who made it and where it came from.
 #[cfg(feature = "characters")]
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Credit {
     pub name: String,
     pub credit: String,
-    pub source_sha256: String,
-    #[serde(default)]
     pub source_url: String,
+    pub source_sha256: String,
+    pub processed_sha256: String,
+}
+
+/// The committed list of characters the game may use.
+#[cfg(feature = "characters")]
+const MANIFEST: &str = include_str!("../../../assets/characters.toml");
+
+/// Reads the `[[character]]` tables of the manifest: `key = "string"` lines, `#` comments.
+#[cfg(feature = "characters")]
+fn parse_manifest(text: &str) -> Result<Vec<Credit>, String> {
+    let mut out: Vec<Credit> = Vec::new();
+    for (n, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line == "[[character]]" {
+            out.push(Credit::default());
+            continue;
+        }
+        let (Some(cur), Some((k, v))) = (out.last_mut(), line.split_once('=')) else {
+            return Err(format!("line {}: expected [[character]] or key = \"value\"", n + 1));
+        };
+        let v = v.trim();
+        let v = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).ok_or_else(|| format!("line {}: value is not a quoted string", n + 1))?;
+        match k.trim() {
+            "name" => cur.name = v.into(),
+            "credit" => cur.credit = v.into(),
+            "source_url" => cur.source_url = v.into(),
+            "source_sha256" => cur.source_sha256 = v.into(),
+            "processed_sha256" => cur.processed_sha256 = v.into(),
+            other => return Err(format!("line {}: unknown key {other}", n + 1)),
+        }
+    }
+    if let Some(c) = out.iter().find(|c| c.name.is_empty() || c.credit.is_empty() || c.source_sha256.len() != 64 || c.processed_sha256.len() != 64) {
+        return Err(format!("character {:?} is missing a field or has a hash that is not 64 hex digits", c.name));
+    }
+    Ok(out)
+}
+
+/// The manifest entry whose processed hash is `sha256(bytes)`, if the file is listed.
+#[cfg(feature = "characters")]
+fn listed(manifest: &[Credit], bytes: &[u8]) -> Result<Credit, String> {
+    use sha2::{Digest, Sha256};
+    let hash: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+    manifest.iter().find(|c| c.processed_sha256.eq_ignore_ascii_case(&hash)).cloned().ok_or(format!("sha256 {hash} is not in assets/characters.toml"))
 }
 
 #[cfg(feature = "characters")]
@@ -125,41 +175,41 @@ fn loaded() -> Option<&'static Found> {
     FOUND
         .get_or_init(|| {
             #[cfg(target_os = "android")]
-            let (glb, glb_bytes, side, side_text) = {
-                use crate::platform::android::asset;
+            let (glb, bytes) = {
                 let glb = std::path::PathBuf::from("assets/characters/rider.glb");
-                let Some(bytes) = asset("characters/rider.glb") else {
-                    log::info!("rich rider: no {} in the APK; the built-in jockeys ride", glb.display());
-                    return None;
-                };
-                let text = asset("characters/rider.json").ok_or_else(|| "missing".to_string()).and_then(|b| String::from_utf8(b).map_err(|e| e.to_string()));
-                (glb, Some(bytes), std::path::PathBuf::from("assets/characters/rider.json"), text)
+                match crate::platform::android::asset("characters/rider.glb") {
+                    Some(b) => (glb, b),
+                    None => {
+                        log::info!("rich rider: no {} in the APK; the built-in jockeys ride", glb.display());
+                        return None;
+                    }
+                }
             };
             #[cfg(not(target_os = "android"))]
-            let (glb, glb_bytes, side, side_text) = {
+            let (glb, bytes) = {
                 let dir = std::env::var_os("STAMPEDE_CHARACTERS_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| "assets-local/characters".into());
                 let glb = dir.join("rider.glb");
                 if !glb.is_file() {
                     log::info!("rich rider: no {}; the built-in jockeys ride", glb.display());
                     return None;
                 }
-                let side = dir.join("rider.json");
-                let text = std::fs::read_to_string(&side).map_err(|e| e.to_string());
-                (glb, None::<Vec<u8>>, side, text)
+                match std::fs::read(&glb) {
+                    Ok(b) => (glb, b),
+                    Err(e) => {
+                        log::warn!("rich rider: {} unreadable ({e}); the built-in jockeys ride", glb.display());
+                        return None;
+                    }
+                }
             };
-            let credit: Credit = match side_text.and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())) {
+            let credit = match parse_manifest(MANIFEST).and_then(|m| listed(&m, &bytes)) {
                 Ok(c) => c,
                 Err(e) => {
-                    log::warn!("rich rider: {} unreadable ({e}): a character is only used with its credit; the built-in jockeys ride", side.display());
+                    log::warn!("rich rider: {} refused ({e}): a character is only used when listed with its credit; the built-in jockeys ride", glb.display());
                     return None;
                 }
             };
             let t0 = std::time::Instant::now();
-            let result = match &glb_bytes {
-                Some(b) => race_render::character::CharacterAsset::load_bytes(b, 2048),
-                None => race_render::character::CharacterAsset::load(&glb, 2048),
-            };
-            match result {
+            match race_render::character::CharacterAsset::load_bytes(&bytes, 2048) {
                 Ok((asset, st)) => {
                     log::info!("rich rider: loaded {} in {:.0} ms ({:.1} MB of textures)", glb.display(), t0.elapsed().as_secs_f32() * 1000.0, st.texture_bytes as f64 / 1e6);
                     Some(Found { asset, credit })
@@ -193,5 +243,34 @@ mod tests {
             return;
         }
         assert!(poses.iter().all(|p| !p.rich_rider));
+    }
+
+    #[cfg(feature = "characters")]
+    #[test]
+    fn the_committed_manifest_parses_and_lists_rootzoll() {
+        let m = parse_manifest(MANIFEST).expect("manifest");
+        assert!(!m.is_empty());
+        assert!(m.iter().any(|c| c.name == "rootzoll" && c.credit.contains("rootzoll") && c.source_url.starts_with("https://")));
+    }
+
+    #[cfg(feature = "characters")]
+    #[test]
+    fn only_a_listed_hash_is_accepted() {
+        // sha256 of the bytes b"abc".
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let text = format!("[[character]]\nname = \"x\"\ncredit = \"y\"\nsource_url = \"u\"\nsource_sha256 = \"{0}\"\nprocessed_sha256 = \"{abc}\"\n", "0".repeat(64));
+        let m = parse_manifest(&text).unwrap();
+        assert_eq!(listed(&m, b"abc").unwrap().name, "x");
+        assert!(listed(&m, b"abd").is_err());
+        assert!(listed(&[], b"abc").is_err());
+    }
+
+    #[cfg(feature = "characters")]
+    #[test]
+    fn a_malformed_manifest_is_refused() {
+        assert!(parse_manifest("name = \"x\"").is_err());
+        assert!(parse_manifest("[[character]]\nname = x").is_err());
+        assert!(parse_manifest("[[character]]\nname = \"x\"").is_err());
+        assert!(parse_manifest("[[character]]\nbogus = \"x\"").is_err());
     }
 }
