@@ -149,8 +149,9 @@ stampede-headless net-report --test-identity --lan --seconds 60
 
 `--addr` and `--token` join a host at a known address (a LAN or localhost room); `--code` joins
 by room code over the relays; `--link` joins a Keep by an invite link, over the relays, the way
-the app does (`--relay` replaces the relay list for `--code` and `--link`); `--lan` joins the
-first room heard on the local network (it waits up to 10 s for one). `--seconds` (default 300,
+the app does (`--relay` replaces the relay list for `--code` and `--link`; it takes `wss://`, or
+a plain `ws://` at a literal loopback IP address only, for a test relay on the same machine);
+`--lan` joins the first room heard on the local network (it waits up to 10 s for one). `--seconds` (default 300,
 at most 3600) counts from being seated. The bot readies up in each lobby and for each rematch,
 and drives with the native bot. It uses a throwaway test identity, so `--test-identity` is
 required. Ctrl-C ends the run early and still prints the line. Nothing else goes to stdout,

@@ -129,8 +129,9 @@ fn args() -> Result<Args, String> {
 /// The most relays `--relay` takes (the app's own cap).
 const MAX_RELAYS: usize = 32;
 
-/// A `--relay` value: `wss://host[:port][/path]`, nothing else. Plain `ws://`
-/// would send room codes in the clear. Mirrors the app's relay list rules
+/// A `--relay` value: `wss://host[:port][/path]`, or, for tests only, `ws://` with a literal loopback
+/// IP address (see [`plain_loopback_relay`]). Any other plain `ws://` would send room codes in the
+/// clear. Mirrors the app's relay list rules
 /// (`clean_relays` in app/src/platform/data_dir.rs), but refuses what the app
 /// would drop quietly.
 fn parse_relay(value: &str) -> Result<String, String> {
@@ -139,6 +140,9 @@ fn parse_relay(value: &str) -> Result<String, String> {
         return Err(bad());
     }
     let (scheme, rest) = value.split_once("://").ok_or_else(bad)?;
+    if scheme.eq_ignore_ascii_case("ws") && plain_loopback_relay(rest) {
+        return Ok(value.to_string());
+    }
     if !scheme.eq_ignore_ascii_case("wss") {
         return Err(format!("Relays must use wss:// (encrypted): {value}"));
     }
@@ -147,6 +151,52 @@ fn parse_relay(value: &str) -> Result<String, String> {
         return Err(bad());
     }
     Ok(value.to_string())
+}
+
+/// Whether `rest` (what follows `ws://`) names a relay on this machine's own loopback: a literal IPv4
+/// address in 127.0.0.0/8 written as four plain decimal numbers, or `[::1]`, with an optional port
+/// (1-65535) and an optional path of plain characters. The decision is on the parsed address, never on
+/// a prefix: `localhost` (a name can resolve elsewhere), IPv4 in decimal, octal or hex form,
+/// `[::ffff:127.0.0.1]`, any user-info (`@`), a query or fragment, and every other host are refused.
+/// Plain websocket is allowed here because a loopback connection never leaves the machine, so a
+/// room code on it cannot be read by anyone else; it is for tests that run a relay beside the host.
+fn plain_loopback_relay(rest: &str) -> bool {
+    let end = rest.find(['/', '?', '#', '\\', '@']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    if !(tail.is_empty() || tail.starts_with('/')) {
+        return false;
+    }
+    if !tail.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._~-".contains(&b)) {
+        return false;
+    }
+    let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
+        let Some((addr, after)) = inner.split_once(']') else { return false };
+        if addr.parse::<std::net::Ipv6Addr>() != Ok(std::net::Ipv6Addr::LOCALHOST) {
+            return false;
+        }
+        match after {
+            "" => return true,
+            _ => match after.strip_prefix(':') {
+                Some(port) => (None, port),
+                None => return false,
+            },
+        }
+    } else {
+        match authority.split_once(':') {
+            Some((host, port)) => (Some(host), port),
+            None => (Some(authority), ""),
+        }
+    };
+    let port_ok = |port: &str| {
+        port.is_empty()
+            || (port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|p| p != 0))
+    };
+    let host_ok = match host {
+        // Bracketed ::1, checked above.
+        None => true,
+        Some(host) => host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.octets()[0] == 127 && ip.to_string() == host),
+    };
+    host_ok && port_ok(port) && !authority.ends_with(':')
 }
 
 /// Extra advertised addresses, comma-separated IP:PORT, added to `--advertise`. It lets a
@@ -1689,6 +1739,33 @@ mod tests {
         }
         assert!(refused("--lan --test-identity --relay wss://a.example").contains("--online"));
         assert!(refused("--online --test-identity --relay").contains("Missing"));
+    }
+
+    #[test]
+    fn a_plain_relay_is_accepted_only_at_a_literal_loopback_address() {
+        for ok in ["ws://127.0.0.1:7000", "ws://[::1]:7000", "ws://127.0.0.1:7000/relay", "wss://example.invalid"] {
+            assert_eq!(parse_relay(ok).as_deref(), Ok(ok), "refused {ok}");
+        }
+        for bad in [
+            "ws://example.invalid",
+            "ws://192.0.2.1:7000",
+            "ws://10.0.0.1:7000",
+            "ws://192.168.1.1:7000",
+            "ws://localhost:7000",
+            "ws://127.0.0.1.example.invalid",
+            "ws://127.1:7000",
+            "ws://127.0.0.1@example.invalid",
+            "ws://[::ffff:127.0.0.1]:7000",
+            "ws://127.0.0.1:",
+            "ws://127.0.0.1:0",
+            "ws://127.0.0.1:65536",
+        ] {
+            assert!(parse_relay(bad).is_err(), "accepted {bad}");
+        }
+        assert_eq!(
+            parse_relay("ws://example.invalid").unwrap_err(),
+            "Relays must use wss:// (encrypted): ws://example.invalid"
+        );
     }
 
     #[test]
