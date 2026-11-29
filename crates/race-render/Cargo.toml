@@ -10,6 +10,11 @@ wgpu = { version = "29", default-features = false, features = ["std", "parking_l
 glam = "0.29"
 bytemuck = { version = "1", features = ["derive"] }
 log = "0.4"
+# Spike only: glTF loading for rich characters (feature "characters").
+gltf = { version = "1.4", optional = true, default-features = false, features = ["import", "utils", "names"] }
+
+[features]
+characters = ["dep:gltf"]
 
 [dev-dependencies]
 png = "0.18"
@@ -18,3 +23,8 @@ pollster = "0.4"
 [[example]]
 name = "showcase"
 path = "examples/showcase.rs"
+
+[[example]]
+name = "charview"
+path = "examples/charview.rs"
+required-features = ["characters"]

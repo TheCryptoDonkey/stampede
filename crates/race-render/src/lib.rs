@@ -6,6 +6,8 @@
 
 mod assets;
 mod bridge;
+#[cfg(feature = "characters")]
+pub mod character;
 pub mod capture;
 mod color;
 mod decor;

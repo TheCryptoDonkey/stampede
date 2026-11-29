@@ -1,0 +1,136 @@
+// Spike: skinned characters with toon (banded) or plain shading and an
+// inverted-hull outline. Joint palettes are read from an Rgba32Float texture
+// (one row per instance, four texels per joint), GLES 3 friendly.
+
+struct G {
+    view_proj: mat4x4<f32>,
+    cam_pos: vec4<f32>,
+    sun_dir: vec4<f32>,
+    sun_color: vec4<f32>,
+    amb_sky: vec4<f32>,
+    amb_ground: vec4<f32>,
+    // x toon (1) or plain (0), y outline width px, zw target size
+    params: vec4<f32>,
+    outline: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> g: G;
+@group(0) @binding(1) var joints: texture_2d<f32>;
+@group(1) @binding(0) var base_tex: texture_2d<f32>;
+@group(1) @binding(1) var base_samp: sampler;
+@group(1) @binding(2) var<uniform> base_factor: vec4<f32>;
+
+struct VIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) nrm: vec3<f32>,
+    @location(2) onrm: vec3<f32>,
+    @location(3) uv: vec2<f32>,
+    @location(4) jn: vec4<u32>,
+    @location(5) wt: vec4<f32>,
+    @location(6) m0: vec4<f32>,
+    @location(7) m1: vec4<f32>,
+    @location(8) m2: vec4<f32>,
+    @location(9) m3: vec4<f32>,
+    @location(10) tint: vec4<f32>,
+};
+
+struct VOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) wpos: vec3<f32>,
+    @location(1) wnrm: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) tint: vec3<f32>,
+};
+
+fn joint(row: i32, j: u32) -> mat4x4<f32> {
+    let x = i32(j) * 4;
+    return mat4x4<f32>(
+        textureLoad(joints, vec2<i32>(x, row), 0),
+        textureLoad(joints, vec2<i32>(x + 1, row), 0),
+        textureLoad(joints, vec2<i32>(x + 2, row), 0),
+        textureLoad(joints, vec2<i32>(x + 3, row), 0),
+    );
+}
+
+fn skin_matrix(in: VIn) -> mat4x4<f32> {
+    let row = i32(in.tint.w + 0.5);
+    let model = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3);
+    var s = joint(row, in.jn.x) * in.wt.x;
+    if (in.wt.y > 0.0) { s = s + joint(row, in.jn.y) * in.wt.y; }
+    if (in.wt.z > 0.0) { s = s + joint(row, in.jn.z) * in.wt.z; }
+    if (in.wt.w > 0.0) { s = s + joint(row, in.jn.w) * in.wt.w; }
+    return model * s;
+}
+
+fn xform_dir(m: mat4x4<f32>, n: vec3<f32>) -> vec3<f32> {
+    // Fine for uniform scale, which is all the fitted characters use.
+    return normalize((m * vec4<f32>(n, 0.0)).xyz);
+}
+
+@vertex
+fn vs_main(in: VIn) -> VOut {
+    var o: VOut;
+    let m = skin_matrix(in);
+    let wp = m * vec4<f32>(in.pos, 1.0);
+    o.wpos = wp.xyz;
+    o.wnrm = xform_dir(m, in.nrm);
+    o.clip = g.view_proj * wp;
+    o.uv = in.uv;
+    o.tint = pow(max(in.tint.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+    return o;
+}
+
+@fragment
+fn fs_main(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    var n = normalize(in.wnrm);
+    if (!front) { n = -n; }
+    let base = textureSample(base_tex, base_samp, in.uv).rgb * base_factor.rgb * in.tint;
+    let sun = normalize(g.sun_dir.xyz);
+    let v = normalize(g.cam_pos.xyz - in.wpos);
+    let ndl = dot(n, sun);
+    var col: vec3<f32>;
+    if (g.params.x > 0.5) {
+        // Toon: three flat light bands with narrow soft edges, flat ambient,
+        // a hard rim on the lit side.
+        let b1 = smoothstep(-0.06, 0.0, ndl);
+        let b2 = smoothstep(0.50, 0.56, ndl);
+        let light = 0.50 * b1 + 0.22 * b2;
+        let amb = mix(g.amb_ground.rgb, g.amb_sky.rgb, 0.6) * 0.75;
+        col = base * (g.sun_color.rgb * light + amb);
+        let fres = 1.0 - clamp(dot(n, v), 0.0, 1.0);
+        let rim = smoothstep(0.62, 0.68, fres) * smoothstep(0.0, 0.25, ndl);
+        col = col + base * g.sun_color.rgb * rim * 0.35;
+    } else {
+        // Plain: wrapped sun and hemisphere light, close to the game's lit shader.
+        let diffuse = clamp((ndl + 0.22) / 1.22, 0.0, 1.0);
+        let hemi = mix(g.amb_ground.rgb, g.amb_sky.rgb, n.y * 0.5 + 0.5);
+        col = base * (g.sun_color.rgb * diffuse * 0.84 + hemi * 0.64 + vec3<f32>(0.045));
+    }
+    // The target is sRGB: write linear colour.
+    return vec4<f32>(col, 1.0);
+}
+
+struct OOut {
+    @builtin(position) clip: vec4<f32>,
+};
+
+@vertex
+fn vs_outline(in: VIn) -> OOut {
+    var o: OOut;
+    let m = skin_matrix(in);
+    let wp = m * vec4<f32>(in.pos, 1.0);
+    let wn = xform_dir(m, in.onrm);
+    var c = g.view_proj * wp;
+    // Extrude in screen space along the projected normal: constant pixel width.
+    let cn = (g.view_proj * vec4<f32>(wn, 0.0)).xy;
+    let len = max(length(cn), 1e-5);
+    let px = g.params.y;
+    c = vec4<f32>(c.xy + cn / len * px * 2.0 / g.params.zw * c.w, c.z, c.w);
+    o.clip = c;
+    return o;
+}
+
+@fragment
+fn fs_outline(in: OOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(g.outline.rgb, 1.0);
+}
