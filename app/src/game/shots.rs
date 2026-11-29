@@ -409,6 +409,18 @@ impl Screen for TrackView {
                 let f = forward(me.yaw);
                 (me.pos - f * 6.5 + Vec3::Y * 2.7, me.pos + f * 24.0 + Vec3::Y * 3.2, 66.0, 1.0, 0)
             }
+            // The player's ostrich and rider side on, on the grid or wherever it is.
+            "gridside" => {
+                let f = forward(me.yaw);
+                let r = Vec3::new(f.z, 0.0, -f.x);
+                (me.pos + r * 6.0 + f * 0.6 + Vec3::Y * 1.9, me.pos + Vec3::Y * 1.45, 50.0, 1.0, 0)
+            }
+            // A close-up of the player's rider from the front quarter.
+            "rider" => {
+                let f = forward(me.yaw);
+                let r = Vec3::new(f.z, 0.0, -f.x);
+                (me.pos + r * 2.1 + f * 1.5 + Vec3::Y * 2.5, me.pos + Vec3::Y * 1.85, 50.0, 1.0, 0)
+            }
             "over" => {
                 let p = poses[first];
                 let f = forward(p.yaw);
