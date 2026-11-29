@@ -1,0 +1,9 @@
+# Only the scripts, this file and the README are kept. Everything the scripts write is ignored:
+# .blend and .blend1, .glb, .png, .json, charview_log.txt, and the _tiles and _cv working folders.
+*
+!.gitignore
+!README.md
+!*/
+!*.py
+__pycache__/
+*.pyc
