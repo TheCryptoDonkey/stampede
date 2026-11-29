@@ -15,6 +15,8 @@ use race_session::{
 };
 use serde_json::json;
 
+use super::{looks_like_link, shown_option_name};
+
 pub const HELP: &str = "stampede-headless net-report --test-identity (--addr IP:PORT --token TOKEN | --code CODE | --link LINK | --lan) [--relay wss://URL]... [--seconds 300]
 
   Joins the room as a bot, plays for --seconds once seated (default 300, at most 3600) and prints
@@ -44,13 +46,6 @@ enum Target {
     /// A Keep's key and an invite's secret: the two halves of an invite link.
     Link([u8; 32], [u8; 32]),
     Lan,
-}
-
-/// True when `text` looks like an invite link (or part of one). Such text is
-/// never put in a message.
-fn looks_like_link(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.contains("stampede://") || lower.contains("://keep/")
 }
 
 pub struct Options {
@@ -88,7 +83,7 @@ pub fn parse(input: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                 let text = value("--addr")?;
                 addr = Some(
                     text.parse::<SocketAddr>()
-                        .map_err(|_| format!("Invalid value for --addr: {text}"))?,
+                        .map_err(|_| "Invalid value for --addr (use IP:PORT)".to_string())?,
                 );
             }
             "--token" => token = Some(value("--token")?),
@@ -106,15 +101,13 @@ pub fn parse(input: impl IntoIterator<Item = String>) -> Result<Option<Options>,
                 let text = value("--seconds")?;
                 seconds = text
                     .parse::<f64>()
-                    .map_err(|_| format!("Invalid value for --seconds: {text}"))?;
+                    .map_err(|_| "Invalid value for --seconds".to_string())?;
             }
             other => {
                 // Only an option's name is shown: a bare or `--link=...` argument may be a link.
-                let name = other.split('=').next().unwrap_or_default();
-                return Err(if name.starts_with("--") && !looks_like_link(name) {
-                    format!("Unknown option for net-report: {name} (see net-report --help)")
-                } else {
-                    "Unknown argument for net-report (see net-report --help)".to_string()
+                return Err(match shown_option_name(other) {
+                    Some(name) => format!("Unknown option for net-report: {name} (see net-report --help)"),
+                    None => "Unknown argument for net-report (see net-report --help)".to_string(),
                 });
             }
         }

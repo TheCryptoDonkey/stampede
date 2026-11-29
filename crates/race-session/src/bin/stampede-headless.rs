@@ -117,13 +117,33 @@ stampede-headless --migration-host --test-identity --data-dir DIR --standby PUBK
                      Keep: invites are off for that run (the page says why) and the files are left
                      as they are. The room code keeps working too.";
 
-fn args() -> Result<Args, String> {
-    let result = parse_args(std::env::args().skip(1), std::env::var(ADVERTISE_ENV).ok())?;
+fn args(argv: Vec<String>) -> Result<Args, String> {
+    let result = parse_args(argv, std::env::var(ADVERTISE_ENV).ok())?;
     if result.help {
         println!("{HELP}");
         std::process::exit(0);
     }
     Ok(result)
+}
+
+/// True when `text` looks like an invite link (or part of one). Such text is never put in a message:
+/// a link carries a secret, and an error or a log line is not a safe place for it.
+fn looks_like_link(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("stampede://") || lower.contains("://keep/")
+}
+
+/// The name of an option, for an error message about an argument that is not one we know. Only a
+/// short `--name` made of letters, digits and dashes is returned, cut off at any `=`. Anything else
+/// (a bare word, a pasted link, `--link=<link>`) gives `None`, so what the person typed is not
+/// repeated: it may be an invite link or a key.
+fn shown_option_name(argument: &str) -> Option<&str> {
+    let name = argument.split('=').next().unwrap_or_default();
+    let plain = name.len() > 2
+        && name.len() <= 32
+        && name.starts_with("--")
+        && name[2..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    plain.then_some(name)
 }
 
 /// The most relays `--relay` takes (the app's own cap).
@@ -135,7 +155,16 @@ const MAX_RELAYS: usize = 32;
 /// (`clean_relays` in app/src/platform/data_dir.rs), but refuses what the app
 /// would drop quietly.
 fn parse_relay(value: &str) -> Result<String, String> {
-    let bad = || format!("Invalid value for --relay: {value} (use wss://relay.example.com)");
+    // The value is quoted only when it looks like a URL and not like an invite link; a bare key or
+    // secret pasted here by mistake must not be repeated.
+    let quotable = value.contains("://") && !looks_like_link(value);
+    let bad = || {
+        if quotable {
+            format!("Invalid value for --relay: {value} (use wss://relay.example.com)")
+        } else {
+            "Invalid value for --relay (use wss://relay.example.com)".to_string()
+        }
+    };
     if value.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(bad());
     }
@@ -144,7 +173,11 @@ fn parse_relay(value: &str) -> Result<String, String> {
         return Ok(value.to_string());
     }
     if !scheme.eq_ignore_ascii_case("wss") {
-        return Err(format!("Relays must use wss:// (encrypted): {value}"));
+        return Err(if quotable {
+            format!("Relays must use wss:// (encrypted): {value}")
+        } else {
+            "Relays must use wss:// (encrypted)".to_string()
+        });
     }
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if host.is_empty() || host.starts_with(':') || host.len() > 253 {
@@ -270,9 +303,18 @@ fn parse_args(
             | "--quic-port" | "--advertise" | "--status" | "--status-host" => input
                 .next()
                 .ok_or_else(|| format!("Missing value for {flag}"))?,
-            _ => return Err(format!("Unknown argument: {flag}")),
+            _ => {
+                return Err(match shown_option_name(&flag) {
+                    Some(name) => format!("Unknown argument: {name}"),
+                    None => "Unknown argument".to_string(),
+                })
+            }
         };
         let invalid = || format!("Invalid value for {flag}");
+        // No option here takes an invite link (`net-report --link` does): refuse one unseen.
+        if looks_like_link(&value) {
+            return Err(invalid());
+        }
         match flag.as_str() {
             "--bots" => {
                 result.bots = value.parse().map_err(|_| invalid())?;
@@ -329,7 +371,7 @@ fn parse_args(
             continue;
         }
         let address: SocketAddr =
-            value.parse().map_err(|_| format!("Invalid value in {ADVERTISE_ENV}: {value}"))?;
+            value.parse().map_err(|_| format!("Invalid value in {ADVERTISE_ENV} (use IP:PORT)"))?;
         if !result.advertise.contains(&address) {
             result.advertise.push(address);
         }
@@ -1605,9 +1647,18 @@ fn migration_host(args: &Args) -> Result<(), String> {
 }
 
 fn main() {
+    // Read the arguments as text here, so that none is ever printed by the standard library: an
+    // argument that is not valid text makes `std::env::args` panic and quote it.
+    let argv: Vec<String> = match std::env::args_os().skip(1).map(|a| a.into_string()).collect() {
+        Ok(argv) => argv,
+        Err(_) => {
+            eprintln!("stampede-headless: An argument is not valid text");
+            std::process::exit(1);
+        }
+    };
     // `net-report` is a subcommand with its own options; the rest keep the flag syntax.
-    if std::env::args().nth(1).as_deref() == Some("net-report") {
-        let result = net_report::parse(std::env::args().skip(2)).and_then(|options| match options {
+    if argv.first().map(String::as_str) == Some("net-report") {
+        let result = net_report::parse(argv.into_iter().skip(1)).and_then(|options| match options {
             Some(options) => net_report::run(options),
             None => {
                 println!("{}", net_report::HELP);
@@ -1620,7 +1671,7 @@ fn main() {
         }
         return;
     }
-    let result = args().and_then(|args| match args.mode {
+    let result = args(argv).and_then(|args| match args.mode {
         Mode::Bench => bench(&args),
         Mode::Migration => migration_host(&args),
         _ => network(&args),
