@@ -21,10 +21,12 @@
 #                                        # manifest, so `adb shell debuggerd -b <pid>`
 #                                        # shows symbolised native stacks. Never ship.
 #   STAMPEDE_QUIET=1 DIAG=1 tools/build-apk.sh  # silent device checks; keeps saved audio settings
-#   CHARACTERS=1 tools/build-apk.sh      # test builds only: the `characters` feature (rich
-#                                        # riders), and assets-local/characters/ (git-ignored,
-#                                        # third-party) packed as assets/characters/ when present.
-#                                        # Never for a release. Without it nothing changes.
+#   CHARACTERS=0 tools/build-apk.sh      # force the rich rider off: no `characters` feature, nothing
+#                                        # packed. By default the feature is on, and
+#                                        # assets-local/characters/rider.glb (git-ignored, third-party)
+#                                        # is packed as assets/characters/ when present. It must be
+#                                        # listed (processed SHA-256) in assets/characters.toml, or
+#                                        # the build refuses. No file, no change to the APK's files.
 #
 # Outputs (outside the repo):
 #   ${OUT:-~/.cache/stampede-android/out}/stampede_<version>_<abi>.apk
@@ -71,7 +73,7 @@ RELEASE_KEYSTORE="$HOME/.stampede-release/stampede.keystore"
 if [ -z "${KEYSTORE:-}" ] && [ -f "$RELEASE_KEYSTORE" ]; then KEYSTORE="$RELEASE_KEYSTORE"; fi
 KEYSTORE="${KEYSTORE:-$CACHE/debug.keystore}"
 DIAG="${DIAG:-0}"
-CHARACTERS="${CHARACTERS:-0}"
+CHARACTERS="${CHARACTERS:-1}"
 MIN_SDK="$(sed -n 's/.*minSdkVersion="\([0-9]*\)".*/\1/p' "$ANDROID_DIR/AndroidManifest.xml" | head -1)"
 
 for tool in aapt2 zipalign apksigner; do
@@ -102,7 +104,20 @@ fi
 
 echo "ABI=$ABI PROFILE=$PROFILE JOBS=$JOBS minSdk=$MIN_SDK DIAG=$DIAG CHARACTERS=$CHARACTERS"
 FEATURES=""
-[ "$CHARACTERS" = "1" ] && FEATURES="--features characters"
+[ "$CHARACTERS" = "1" ] || FEATURES="--no-default-features"
+# The rich rider's character (community work, never in git): packed only when listed in the manifest.
+CHAR_GLB="$REPO/assets-local/characters/rider.glb"
+PACK_CHARACTER=0
+if [ "$CHARACTERS" = "1" ] && [ -f "$CHAR_GLB" ]; then
+    CHAR_SHA="$(sha256sum "$CHAR_GLB" | cut -d' ' -f1)"
+    if grep -q "^processed_sha256 = \"$CHAR_SHA\"" "$REPO/assets/characters.toml"; then
+        PACK_CHARACTER=1
+    else
+        echo "ERROR: $CHAR_GLB (sha256 $CHAR_SHA) is not listed as processed_sha256 in assets/characters.toml." >&2
+        echo "       List it with its credit, or build with CHARACTERS=0." >&2
+        exit 1
+    fi
+fi
 DEBUG_MODE=""
 export STAMPEDE_DIAG="$DIAG"
 # Keep one Cargo cache for quiet checks and shipping builds. Strip the copied
@@ -199,16 +214,14 @@ mapfile -t CLASS_FILES < <(find "$STAGE/classes" -name '*.class' | sort)
 echo ">>> [4/6] adding lib/$ABI/$LIB and classes.dex"
 ( cd "$STAGE" && zip -q -r "$OUT/unaligned.apk" lib )
 zip -q -j "$OUT/unaligned.apk" "$STAGE/dex/classes.dex"
-# Test builds: the rich rider's character, stored uncompressed.
-if [ "$CHARACTERS" = "1" ]; then
-    if [ -f "$REPO/assets-local/characters/rider.glb" ] && [ -f "$REPO/assets-local/characters/rider.json" ]; then
-        mkdir -p "$STAGE/apk/assets/characters"
-        cp "$REPO/assets-local/characters/rider.glb" "$REPO/assets-local/characters/rider.json" "$STAGE/apk/assets/characters/"
-        ( cd "$STAGE/apk" && zip -q -0 -r "$OUT/unaligned.apk" assets )
-        echo "    packed assets/characters/ ($(du -ch "$STAGE"/apk/assets/characters/* | tail -1 | cut -f1))"
-    else
-        echo "    no assets-local/characters/rider.glb + rider.json: the built-in jockeys ride"
-    fi
+# The rich rider's character, stored uncompressed (checked against the manifest before the build).
+if [ "$PACK_CHARACTER" = "1" ]; then
+    mkdir -p "$STAGE/apk/assets/characters"
+    cp "$CHAR_GLB" "$STAGE/apk/assets/characters/rider.glb"
+    ( cd "$STAGE/apk" && zip -q -0 -r "$OUT/unaligned.apk" assets )
+    echo "    packed assets/characters/ ($(du -ch "$STAGE"/apk/assets/characters/* | tail -1 | cut -f1))"
+else
+    echo "    no character packed: the built-in jockeys ride"
 fi
 
 # ── 5. Align (16 KB pages for Android 15+ devices) ──────────────────────────
@@ -224,7 +237,7 @@ if [ ! -f "$KEYSTORE" ]; then
         -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
 fi
 APK="$OUT/stampede_${VERSION}_${ABI}.apk"
-[ "$CHARACTERS" = "1" ] && APK="$OUT/stampede_${VERSION}_${ABI}_characters.apk"
+[ "$PACK_CHARACTER" = "1" ] && APK="$OUT/stampede_${VERSION}_${ABI}_characters.apk"
 echo ">>> [6/6] apksigner ($KEYSTORE)"
 "$BUILD_TOOLS/apksigner" sign \
     --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
