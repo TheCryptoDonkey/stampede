@@ -191,6 +191,14 @@ keeps the procedural bird and the built-in jockeys everywhere, frame for frame a
 The player's kit (head, eyes, neck, saddle cloth, colour) is chosen on the wardrobe's Kit
 tab and kept in `profile.json` as `kit`; other racers wear `present::racer_kit(seat,
 character, ostrich attire)`, since kit choices are not sent over the network.
+Three kit pieces are the game's paid ostrich attire (`race_render::PAID_PIECES`: scarf = neck 1,
+crown = head 3, goggles = eyes 1; ids 1, 2, 3, bought for banked Bitcoin on the Attire tab, shared by
+every character, one worn per character). `profile.kit` holds free pieces only (`KitChoice::sanitize`
+strips any paid one); `progress::player_kit(profile, character)` is that kit with the character's
+worn, owned accessory put on its piece. On the Kit tab an unbought piece shows a locked "Buy" tap
+(`progress::set_kit` answers `KitError::Locked`); a bought one wears that attire, and moving off it
+takes it off. The free default (no `kit` in the file) is helmet, bare eyes and neck, plain cloth, orange.
+`racer_kit` and `Kit::varied` give other racers free pieces only, plus the piece their protocol attire names.
 
 ## Lifecycle notes (ported, do not undo)
 

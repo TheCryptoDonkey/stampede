@@ -46,6 +46,19 @@ pub fn run(opts: Options) -> Result<(), String> {
             _ => Quality::Balanced,
         };
     }
+    // Dev: `STAMPEDE_ATTIRE=<owned ids>:<worn id>[:<sats>]`, e.g. `13:3:50`, buys ostrich
+    // attire (1 scarf, 2 crown, 3 goggles) for the shot and wears one on the player's ostrich.
+    if let Some(spec) = crate::dev::var("STAMPEDE_ATTIRE") {
+        let mut it = spec.split(':');
+        for d in it.next().unwrap_or("").chars().filter_map(|c| c.to_digit(10)).filter(|d| (1..=3).contains(d)) {
+            profile.progress.attire_owned[0] |= 1 << d;
+        }
+        let worn = it.next().and_then(|w| w.parse::<u8>().ok()).unwrap_or(0);
+        profile.progress.attire_equipped[profile.character.min(7) as usize][0] = worn;
+        profile.progress.sats = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        profile.sanitize();
+        profile.publish_look();
+    }
     if matches!(name.as_str(), "settings_tilt" | "race_tilt") {
         profile.steer_mode = crate::platform::data_dir::SteerMode::Tilt;
         platform.tilt = crate::platform::tilt::Reading::Sample { gravity: [0.0, 0.0, 9.81], rotation: 1, generation: 1, age: 0.01 };

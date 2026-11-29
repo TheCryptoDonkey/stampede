@@ -582,7 +582,7 @@ fn paint_garage(st: &mut StageState, pass: &mut ScenePass, character: u8, attire
     let mut p = character_pose(character);
     super::present::apply_variant(&mut p, character, attire[0]);
     p.rider = character;
-    p.kit = crate::platform::data_dir::player_kit();
+    p.kit = crate::platform::data_dir::player_kit().without_paid().with_attire(attire[1]);
     p.attire = [attire[1], attire[2]];
     p.accessory = match attire[1] { 1 => race_render::Accessory::Scarf,
         2 => race_render::Accessory::Crown, 3 => race_render::Accessory::Goggles, _ => p.accessory };

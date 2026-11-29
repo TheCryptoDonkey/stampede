@@ -873,7 +873,7 @@ impl RaceScreen {
         let mut poses = self.pres.poses(&v, dt, fp.then_some(watch));
         super::rich::flag(&mut poses, self.seat);
         if let Some(me) = poses.get_mut(self.seat) {
-            me.kit = ctx.profile.kit.into();
+            me.kit = crate::ui::progress::player_kit(ctx.profile, v.racers[self.seat].character);
         }
         let r = &v.racers[self.seat];
         let rw = &v.racers[watch];

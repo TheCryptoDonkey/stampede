@@ -655,6 +655,17 @@ mod tests {
                 assert_eq!(rr::Kit { head: base.head, ..crown }, base);
             }
         }
+        // Never a paid piece the protocol's attire does not name: the piece it sells, or none.
+        for seat in 0..8 {
+            for character in 0..8u8 {
+                for attire in 0..=3u8 {
+                    let k = racer_kit(seat, character, attire);
+                    let paid = [rr::paid_attire(0, k.head), rr::paid_attire(1, k.eyes), rr::paid_attire(2, k.neck)];
+                    let want = [if attire == 2 { 2 } else { 0 }, if attire == 3 { 3 } else { 0 }, if attire == 1 { 1 } else { 0 }];
+                    assert_eq!(paid, want, "seat {seat} character {character} attire {attire}");
+                }
+            }
+        }
         let looks: std::collections::HashSet<_> = (0..8).map(|s| racer_kit(s, 3, 0)).collect();
         assert!(looks.len() > 4, "the seats do not all dress alike");
     }

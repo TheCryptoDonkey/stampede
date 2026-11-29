@@ -419,6 +419,8 @@ fn the_wardrobe_kit_tab_fits_and_its_taps_change_and_save_the_kit() {
         step(&mut e, 60);
         let start = e.svc.profile.kit;
         tap_button(&mut e, "wardrobe-tab-1");
+        // The goggles (sold) on show locked: the buy button must fit too.
+        tap_button(&mut e, "wardrobe-kit-1-next");
         let out = step(&mut e, 30);
         let safe = out.viewport.safe;
         let mut rects = Vec::new();
@@ -430,12 +432,21 @@ fn the_wardrobe_kit_tab_fits_and_its_taps_change_and_save_the_kit() {
         BUTTON_RECTS.with(|r| for (id, rect, _) in r.borrow().as_ref().unwrap() {
             assert!(safe.expand(1.0).contains_rect(*rect), "{size:?} @ {ppp}: button {id} {rect:?} outside safe {safe:?}");
         });
-        // Head, eyes, neck, saddle: next; colour: a swatch. All free.
+        // Eyes and neck: the next piece (goggles, scarf) is sold. Locked, it offers a buy tap and
+        // changes nothing; with no banked Bitcoin the tap buys nothing.
+        for slot in [1, 2] {
+            if slot == 2 { tap_button(&mut e, &format!("wardrobe-kit-{slot}-next")); }
+            step(&mut e, 2);
+            assert_eq!(e.svc.profile.kit, start, "a locked piece changes nothing");
+            tap_button(&mut e, &format!("wardrobe-kit-{slot}-buy"));
+            assert_eq!(e.svc.profile.progress.attire_owned, [0, 0], "no Bitcoin, no purchase");
+        }
+        // Head, eyes, neck, saddle: next (past the locked piece for eyes and neck); colour: a swatch. All free.
         for slot in 0..4 { tap_button(&mut e, &format!("wardrobe-kit-{slot}-next")); }
         tap_button(&mut e, "wardrobe-kit-colour-Teal");
         tap_button(&mut e, "wardrobe-kit-0-prev");
         let k = e.svc.profile.kit;
-        assert_eq!((k.head, k.eyes, k.neck, k.cloth, k.colour), (start.head, start.eyes + 1, start.neck + 1, start.cloth + 1, 2));
+        assert_eq!((k.head, k.eyes, k.neck, k.cloth, k.colour), (start.head, start.eyes + 2, start.neck + 2, start.cloth + 1, 2));
         assert_eq!(e.svc.profile.progress.sats, 0);
         let saved: Profile = serde_json::from_slice(&std::fs::read(dir.join("profile.json")).unwrap()).unwrap();
         assert_eq!(saved.kit, k, "each tap saves the profile");
