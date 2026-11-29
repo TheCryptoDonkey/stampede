@@ -171,6 +171,13 @@ returned (includes waiting in Fifo `present`, so it tracks the interval).
 Xe, X11) Fifo surface acquire blocks ~1 s per frame (Twang Thang does the
 same), so use it for desktop runs.
 
+Rich riders (cargo feature `characters`, off by default; see `app/src/game/rich.rs`):
+`STAMPEDE_RICH_RIDER=off|player|all` (default `player`) picks who rides the
+character in `assets-local/characters/rider.glb` (or `STAMPEDE_CHARACTERS_DIR`),
+which needs its `rider.json` sidecar (name, credit, source SHA-256). That folder
+is git-ignored; without the file the game draws today's jockeys. With developer
+hooks on, `STAMPEDE_BENCH=N` in a `--shot` run times N painted frames.
+
 ## Lifecycle notes (ported, do not undo)
 
 - Surface dropped in `suspended`, rebuilt in `resumed`; the GPU device and

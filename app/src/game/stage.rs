@@ -263,7 +263,8 @@ pub fn draw(pass: &mut ScenePass, key: WorldKey, geom: impl FnOnce() -> Arc<Worl
         }
         let g = slot.get_or_insert_with(|| {
             let t0 = std::time::Instant::now();
-            let renderer = Renderer::new(pass.device, pass.queue, pass.format, quality);
+            let mut renderer = Renderer::new(pass.device, pass.queue, pass.format, quality);
+            super::rich::attach(&mut renderer, pass.device, pass.queue);
             log::info!("stage: renderer created in {:.1} ms ({:?}, {:?})", t0.elapsed().as_secs_f32() * 1000.0, pass.format, quality);
             ManuallyDrop::new(Gfx { renderer, format: pass.format, device_id: pass.device_id, size: (0, 0), world: None, custom_generation: 0, quality })
         });
@@ -416,7 +417,8 @@ pub fn warm_renderer(pass: &mut ScenePass, track: Option<TrackId>) {
         let quality = QUALITY.with(|c| c.get());
         let g = slot.get_or_insert_with(|| {
             let t0 = std::time::Instant::now();
-            let renderer = Renderer::new(pass.device, pass.queue, pass.format, quality);
+            let mut renderer = Renderer::new(pass.device, pass.queue, pass.format, quality);
+            super::rich::attach(&mut renderer, pass.device, pass.queue);
             log::info!("stage: renderer warmed in {:.1} ms", t0.elapsed().as_secs_f32() * 1000.0);
             ManuallyDrop::new(Gfx { renderer, format: pass.format, device_id: pass.device_id, size: (0, 0), world: None, custom_generation: 0, quality })
         });

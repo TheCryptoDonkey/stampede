@@ -397,6 +397,7 @@ impl Screen for TrackView {
         let events = self.race.drain_events();
         let v = self.race.view();
         let mut poses = self.pres.poses(&v, dt, None);
+        super::rich::flag(&mut poses, 0);
         let mirror_on = crate::dev::var_set("STAMPEDE_MIRROR");
         if mirror_on {
             poses[0].look_back = 1.0;

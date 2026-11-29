@@ -15,6 +15,11 @@ path = "src/lib.rs"
 name = "stampede"
 path = "src/main.rs"
 
+[features]
+# Rich riders: a rigged glTF character seated on the player's ostrich
+# (race-render's `characters`; see src/game/rich.rs). Off by default.
+characters = ["race-render/characters"]
+
 # Versions and features are identical to Twang Thang's on purpose: both
 # workspaces share CARGO_TARGET_DIR=~/.cache/twangthang-target, and equal
 # feature sets let the compiled wgpu/winit/egui artifacts be reused.
