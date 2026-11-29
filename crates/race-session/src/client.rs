@@ -369,6 +369,11 @@ impl ClientSession {
 
     /// Start recording snapshot arrivals and input sends for a net report
     /// (see [`NetCollector`]). Recording changes nothing about play.
+    ///
+    /// The recorder does not survive [`migration_step`](Self::migration_step): it stages the
+    /// frame on a copy of the session that has none, so an armed client driven that way loses
+    /// it ([`net_collector`](Self::net_collector) then returns `None`). Plain
+    /// [`update`](Self::update) keeps it.
     pub fn record_net(&mut self) {
         self.net_report.get_or_insert_with(Default::default);
     }

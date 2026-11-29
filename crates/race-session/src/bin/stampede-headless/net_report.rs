@@ -21,7 +21,8 @@ pub const HELP: &str = "stampede-headless net-report --test-identity (--addr IP:
 
   Joins the room as a bot, plays for --seconds once seated (default 300, at most 3600) and prints
   one JSON line: round trip, packets lost, snapshot gaps and jitter, snapshots missing, and the
-  time from sending an input to the first snapshot that acknowledges it. The line has no room
+  time from sending an input to the first snapshot that acknowledges it (the host acknowledges a
+  starved tick too, so late or lost inputs on the way up do not show in it). The line has no room
   address, code, token, invite or identity. It uses a throwaway test identity, so --test-identity is required.
   --addr and --token  join a host at a known address (a LAN or localhost room)
   --code              join by room code over the relays

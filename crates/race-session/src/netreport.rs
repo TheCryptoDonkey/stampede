@@ -9,6 +9,16 @@
 //!
 //! It only listens. It never changes what the session sends, predicts or draws.
 //!
+//! **What `input_to_ack_ms` is.** It is the time from an input's first send to the first
+//! snapshot whose `ack_seq` covers it. `ack_seq` is the host's applied input number, which
+//! advances on a tick whose input never arrived (the host repeats the last one) as well as on
+//! one that did. So the figure is mostly the client's own lead (half the round trip and two
+//! ticks) plus the host's tick schedule, the wait for the next snapshot and the trip down. It
+//! does not see an input that is late or lost on the way up: that input is acknowledged as
+//! promptly as one that arrived. The host's starved-tick count (`HostStats::starved_ticks`) is
+//! the figure for the way up. A host stall does show in it, and an input sent after the host
+//! has already passed its number is acknowledged by the next snapshot, a near-zero sample.
+//!
 //! Percentiles are nearest-rank: the value at position `ceil(p/100 * n)` of the
 //! sorted samples.
 
@@ -78,7 +88,9 @@ pub struct NetSummary {
     /// Snapshots that arrived behind a newer one.
     pub snapshots_reordered: u64,
     pub snapshots_missing: Missing,
-    /// From sending an input to the first snapshot that acknowledges it.
+    /// From sending an input to the first snapshot that acknowledges it. The host
+    /// acknowledges a starved tick too, so this does not see late or lost inputs
+    /// on the way up (see the module docs).
     pub input_to_ack_ms: Option<Spread>,
     pub inputs_sent: u64,
     pub inputs_acked: u64,
