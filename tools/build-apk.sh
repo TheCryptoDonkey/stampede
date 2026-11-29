@@ -21,8 +21,8 @@
 #                                        # manifest, so `adb shell debuggerd -b <pid>`
 #                                        # shows symbolised native stacks. Never ship.
 #   STAMPEDE_QUIET=1 DIAG=1 tools/build-apk.sh  # silent device checks; keeps saved audio settings
-#   CHARACTERS=0 tools/build-apk.sh      # force the rich rider off: no `characters` feature, nothing
-#                                        # packed. By default the feature is on, and
+#   CHARACTERS=0 tools/build-apk.sh      # force the Nostrich and the rich rider off: no `characters`
+#                                        # feature, nothing packed. By default the feature is on, and
 #                                        # assets-local/characters/rider.glb (git-ignored, third-party)
 #                                        # is packed as assets/characters/ when present. It must be
 #                                        # listed (processed SHA-256) in assets/characters.toml, or
@@ -237,7 +237,6 @@ if [ ! -f "$KEYSTORE" ]; then
         -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
 fi
 APK="$OUT/stampede_${VERSION}_${ABI}.apk"
-[ "$PACK_CHARACTER" = "1" ] && APK="$OUT/stampede_${VERSION}_${ABI}_characters.apk"
 echo ">>> [6/6] apksigner ($KEYSTORE)"
 "$BUILD_TOOLS/apksigner" sign \
     --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \

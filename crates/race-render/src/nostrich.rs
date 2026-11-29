@@ -35,7 +35,7 @@ pub(crate) const SCALE: f32 = 0.85;
 /// The rider's raw glTF space on the saddle, in Nostrich units: lifted from
 /// `anchor_saddle` and scaled (the rider's own `ride_nostrich.py` seats it for
 /// exactly this).
-const RIDER_LIFT: f32 = 0.344;
+const RIDER_LIFT: f32 = 0.3189;
 const RIDER_SCALE: f32 = 1.21;
 /// The feather atlas's mean brightness: the feather slot is `linear(colour) / 0.824`.
 const FEATHER_MEAN: f32 = 0.824;
@@ -46,7 +46,7 @@ const JOCKEY_SIT_Y: f32 = 0.50;
 /// `jockey_frame` moves a seat 0.22 back; the seats below cancel that.
 const JOCKEY_BACK: f32 = 0.22;
 /// Look-back and bash turns, shared out from the neck's base to the head.
-const TURN_SHARE: [f32; 7] = [0.16, 0.16, 0.16, 0.16, 0.14, 0.12, 0.10];
+const TURN_SHARE: [f32; 7] = [0.22, 0.18, 0.15, 0.13, 0.12, 0.11, 0.09];
 
 const KIT_HEAD_PARTS: [&str; 5] = ["", "kit_head_helmet", "kit_head_cap", "kit_head_crown", "kit_head_headphones"];
 const KIT_EYE_PARTS: [&str; 3] = ["", "kit_eyes_goggles", "kit_eyes_shades"];
@@ -227,6 +227,10 @@ impl Assets {
         self.turn(pose, n.neck[6], Vec3::X, -3.0 * reach + 0.35 * bash.abs());
         // Look-back (towards the bird's left, +X) and bash (positive: to the racer's right).
         let yaw = PI * lbe - 1.35 * bash;
+        // The neck leans out to that side first, so the head passes beside the rider, not through it.
+        let side = -0.55 * lbe + 0.35 * bash;
+        self.turn(pose, n.neck[0], Vec3::Z, 0.65 * side);
+        self.turn(pose, n.neck[1], Vec3::Z, 0.35 * side);
         for (&k, &w) in n.neck.iter().zip(&TURN_SHARE) {
             self.turn(pose, k, Vec3::Y, yaw * w);
         }

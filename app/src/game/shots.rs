@@ -360,7 +360,7 @@ pub fn icons_dev() -> Box<dyn Screen> {
 
 // ---------------------------------------------------------------- track views ----
 
-/// A HUD-free look at a track for visual checks: `--shot stage_trk_<track>` with `STAMPEDE_VIEW=chase|grid|gridside|rider|riderside|riderfront|over|side|mill`
+/// A HUD-free look at a track for visual checks: `--shot stage_trk_<track>` with `STAMPEDE_VIEW=chase|grid|gridside|rider|riderside|riderfront|lead|over|side|mill`
 /// (chase by default) and `--t` seconds of race (the grid view wants about 1.5, so the start lights are mid-count).
 /// A bot drives the player; it logs the renderer's draw calls and triangles for the frame.
 pub struct TrackView {
@@ -402,6 +402,20 @@ impl Screen for TrackView {
         if mirror_on {
             poses[0].look_back = 1.0;
         }
+        // Dev: `STAMPEDE_POSE=lookback|jump|run` puts the player's ostrich in that moment.
+        match crate::dev::var("STAMPEDE_POSE").as_deref() {
+            Some("lookback") => poses[0].look_back = 1.0,
+            Some("jump") => {
+                poses[0].airborne = true;
+                poses[0].tuck = 1.0;
+                poses[0].pos.y += 0.9;
+            }
+            Some("run") => {
+                poses[0].speed = 24.0;
+                poses[0].gait_phase = 0.3;
+            }
+            _ => {}
+        }
         let tr = v.track.clone();
         let first = (0..poses.len()).min_by_key(|&i| v.racers[i].place).unwrap_or(0);
         let me = poses[0];
@@ -432,6 +446,12 @@ impl Screen for TrackView {
                 let f = forward(me.yaw);
                 let r = Vec3::new(f.z, 0.0, -f.x);
                 (me.pos + f * 3.6 + r * 0.4 + Vec3::Y * 2.3, me.pos + Vec3::Y * 1.8, 45.0, 1.0, 0)
+            }
+            // Chasing the leader, wherever it is on the course (mid-race with a later `--t`).
+            "lead" => {
+                let p = poses[first];
+                let f = forward(p.yaw);
+                (p.pos - f * 5.0 + Vec3::Y * 2.1, p.pos + f * 2.5 + Vec3::Y * 1.9, 72.0, 1.0, usize::MAX)
             }
             "over" => {
                 let p = poses[first];
