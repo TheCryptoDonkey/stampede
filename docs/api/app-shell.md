@@ -171,17 +171,20 @@ returned (includes waiting in Fifo `present`, so it tracks the interval).
 Xe, X11) Fifo surface acquire blocks ~1 s per frame (Twang Thang does the
 same), so use it for desktop runs.
 
-Rich riders (cargo feature `characters`, off by default; see `app/src/game/rich.rs`):
-`STAMPEDE_RICH_RIDER=off|player|all` (default `player`) picks who rides the
-character in `assets-local/characters/rider.glb` (or `STAMPEDE_CHARACTERS_DIR`),
-which needs its `rider.json` sidecar (name, credit, source SHA-256). That folder
-is git-ignored; without the file the game draws today's jockeys. With developer
-hooks on, `STAMPEDE_BENCH=N` in a `--shot` run times N painted frames.
-Android test builds: `CHARACTERS=1 tools/build-apk.sh` turns the feature on and
-packs `assets-local/characters/` into the APK's `assets/characters/` (the game
-reads it from there); the switch is the system property
-`debug.stampede.rich_rider` (`adb shell setprop debug.stampede.rich_rider all`,
-then restart the game; unset means `player`). Never for a release.
+Rich riders (cargo feature `characters`, on by default; see `app/src/game/rich.rs`):
+the player rides as the character in `assets-local/characters/rider.glb` (or
+`STAMPEDE_CHARACTERS_DIR`; the APK's `assets/characters/` on Android) whenever that
+file is present, except on the lowest graphics tier. The file's SHA-256 must be listed
+as `processed_sha256` in `assets/characters.toml` (compiled in), which also gives the
+credit; an unlisted file is refused and the game draws today's jockeys, as it does with
+no file. That folder is git-ignored. `STAMPEDE_RICH_RIDER=off|player|all` (default
+`player`) overrides who rides rich. With developer hooks on, `STAMPEDE_BENCH=N` in a
+`--shot` run times N painted frames.
+Android: `tools/build-apk.sh` packs `assets-local/characters/rider.glb` into the APK's
+`assets/characters/` when it is present and listed (it refuses an unlisted file;
+`CHARACTERS=0` builds without the feature and packs nothing). The switch is the system
+property `debug.stampede.rich_rider` (`adb shell setprop debug.stampede.rich_rider all`,
+then restart the game; unset means `player`).
 
 ## Lifecycle notes (ported, do not undo)
 

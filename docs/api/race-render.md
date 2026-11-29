@@ -50,7 +50,9 @@ fn stats(&self) -> RenderStats                 // { draw_calls, triangles, parti
 fn ground_height(&self, x: f32, z: f32) -> f32 // road plane / terrain under a point (CPU)
 ```
 
-Feature `characters` (off by default; the app's feature of the same name turns it on) adds rich riders:
+Feature `characters` (off by default here; the app turns it on, by default) pulls in the `character-render` crate
+(`docs/api/character-render.md`, re-exported as `race_render::character`) and adds rich riders, which the lowest
+graphics tier (`Quality::Battery`) skips:
 
 ```rust
 fn load_rich_rider(&mut self, device: &Device, queue: &Queue, asset: &character::CharacterAsset) -> RichRiderInfo
