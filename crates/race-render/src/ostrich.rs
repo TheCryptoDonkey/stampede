@@ -317,6 +317,11 @@ struct Solved {
 }
 
 fn solve(p: &OstrichPose, time: f32) -> Solved {
+    solve_with(p, time, true)
+}
+
+/// `jockey_body`: false leaves out the jockey's body (a rich rider replaces it), keeping the saddle and props.
+fn solve_with(p: &OstrichPose, time: f32, jockey_body: bool) -> Solved {
     let r = rig(p);
     let (sc, speed, sfp, tw, phi, airborne, tuck, root, u) = (r.sc, r.speed, r.sfp, r.tw, r.phi, r.airborne, r.tuck, r.root, r.u);
     let _ = (sc, speed, r.body_pitch);
@@ -482,7 +487,7 @@ fn solve(p: &OstrichPose, time: f32) -> Solved {
                 * Mat4::from_scale(Vec3::new(0.1, 0.14, 0.12)), [1.0, 0.96, 0.85], p.accent);
         }
     }
-    if p.jockey { parts.extend(crate::riders::jockey(p, time, r.u)); }
+    if p.jockey { parts.extend(crate::riders::jockey(p, time, r.u, jockey_body)); }
     // World-space results.
     let head_world = root * head_local;
     let eyes = [
@@ -503,6 +508,18 @@ fn solve(p: &OstrichPose, time: f32) -> Solved {
 /// All pieces of one ostrich in world space, ready to be instanced.
 pub fn ostrich_parts(pose: &OstrichPose, time: f32) -> Vec<OstrichPart> {
     solve(pose, time).parts
+}
+
+/// As [`ostrich_parts`], without the jockey's body (saddle and props stay).
+#[cfg(feature = "characters")]
+pub(crate) fn ostrich_parts_without_jockey_body(pose: &OstrichPose, time: f32) -> Vec<OstrichPart> {
+    solve_with(pose, time, false).parts
+}
+
+/// The rider's seat: the body frame (hip height, pitch) the jockey is placed in.
+#[cfg(feature = "characters")]
+pub(crate) fn seat(pose: &OstrichPose) -> Mat4 {
+    rig(pose).u
 }
 
 /// World matrix of the head: origin at the head centre, +Z along the beak,

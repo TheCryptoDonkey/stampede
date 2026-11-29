@@ -372,6 +372,8 @@ pub struct Renderer {
     stats: RenderStats,
     alpha_tmp: Vec<ParticleInst>,
     add_tmp: Vec<ParticleInst>,
+    #[cfg(feature = "characters")]
+    rich: Option<crate::rich_rider::RichRiders>,
 }
 
 pub fn ease_out_elastic(t: f32) -> f32 {
@@ -601,6 +603,36 @@ impl Renderer {
             stats: RenderStats::default(),
             alpha_tmp: Vec::new(),
             add_tmp: Vec::new(),
+            #[cfg(feature = "characters")]
+            rich: None,
+        }
+    }
+
+    /// Seat `asset` as the rich rider of every pose with `rich_rider` set
+    /// (feature `characters`), in the main and mirror passes. Until this is
+    /// called, those poses keep the built-in jockey.
+    #[cfg(feature = "characters")]
+    pub fn load_rich_rider(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, asset: &crate::character::CharacterAsset) -> crate::RichRiderInfo {
+        let (r, info) = crate::rich_rider::RichRiders::new(device, queue, SCENE_FORMAT, DEPTH_FORMAT, 2, asset);
+        self.rich = Some(r);
+        info
+    }
+
+    /// The character view (camera and the palette's light and fog) matching [`Self::globals`].
+    #[cfg(feature = "characters")]
+    fn char_view(&self, cam: &Camera, aspect: f32, px: (u32, u32), fog_scale: f32) -> crate::character::CharView {
+        let pal = self.palette();
+        crate::character::CharView {
+            view_proj: cam.view_proj(aspect),
+            cam_pos: cam.eye,
+            sun_dir: pal.sun_dir.normalize_or_zero(),
+            sun_color: srgb3_to_linear(pal.sun_color),
+            amb_sky: srgb3_to_linear(pal.ambient_sky),
+            amb_ground: srgb3_to_linear(pal.ambient_ground),
+            fog_color: srgb3_to_linear(pal.fog_color),
+            fog_density: pal.fog_density * fog_scale.max(0.0),
+            target_px: px,
+            encode_gamma: true,
         }
     }
 
@@ -964,9 +996,23 @@ impl Renderer {
             }
         }
 
-        // Ostriches.
+        // Ostriches (a rich rider replaces the jockey's body: feature `characters`).
+        #[cfg(feature = "characters")]
+        if let Some(r) = self.rich.as_mut() {
+            r.begin_frame();
+        }
         for p in &scene.ostriches {
-            for part in ostrich_parts(p, time) {
+            #[cfg(feature = "characters")]
+            let parts = match self.rich.as_mut() {
+                Some(r) if crate::rich_rider::RichRiders::wants(p) => {
+                    r.push(p);
+                    crate::ostrich::ostrich_parts_without_jockey_body(p, time)
+                }
+                _ => ostrich_parts(p, time),
+            };
+            #[cfg(not(feature = "characters"))]
+            let parts = ostrich_parts(p, time);
+            for part in parts {
                 buckets[part.mesh as usize].push(inst(part.model, lin4(part.tint0, 0.0), lin4(part.tint1, 0.0)));
             }
             for fx in crate::ostrich::turbo_fx(p, time, Some(cam_pos)).into_iter().chain(crate::ostrich::trump_fx(p, time)) {
@@ -1200,6 +1246,14 @@ impl Renderer {
 
         let mut stats = RenderStats { particles: self.particles.len() as u32, ..Default::default() };
         let _ = n_particles;
+        let main_samples = self.targets.as_ref().unwrap().samples;
+        #[cfg(feature = "characters")]
+        if self.diag.meshes && self.rich.as_ref().is_some_and(|r| r.count() > 0) {
+            let view = self.char_view(&cam, aspect, tsize, scene.fog_scale);
+            let r = self.rich.as_mut().unwrap();
+            r.upload(device, queue, &[1, main_samples]);
+            r.set_view(queue, 0, &view);
+        }
 
         // Mirror pass.
         let mut mirror_info: Option<(MirrorView, f32)> = None;
@@ -1211,6 +1265,10 @@ impl Renderer {
             let m_aspect = MIRROR_W as f32 / MIRROR_H as f32;
             let gl = self.globals(&mcam, m_aspect, scene.time, (MIRROR_W, MIRROR_H), scene.fog_scale, scene.start_lights);
             queue.write_buffer(&slot.globals_mirror, 0, bytemuck::bytes_of(&gl));
+            #[cfg(feature = "characters")]
+            if let Some(r) = &self.rich {
+                r.set_view(queue, 1, &self.char_view(&mcam, m_aspect, (MIRROR_W, MIRROR_H), scene.fog_scale));
+            }
             let pc = PassCam { planes: frustum_planes(&mcam.view_proj(m_aspect)), pos: mcam.eye, max_dist: mcam.far };
             let mt = self.mirror.as_ref().unwrap();
             let clear = self.clear_color();
@@ -1230,7 +1288,7 @@ impl Renderer {
                     }),
                     ..Default::default()
                 });
-                self.draw_scene(&mut pass, &self.pipes1, &slot.bg_mirror, slot, &layout, &pc, &mut stats);
+                self.draw_scene(&mut pass, &self.pipes1, &slot.bg_mirror, slot, &layout, &pc, (1, 1), &mut stats);
             }
             mirror_info = Some((*mv, ease_out_elastic(mv.scale)));
         }
@@ -1262,7 +1320,7 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            self.draw_scene(&mut pass, pipes, &slot.bg_main, slot, &layout, &main_cam, &mut stats);
+            self.draw_scene(&mut pass, pipes, &slot.bg_main, slot, &layout, &main_cam, (0, main_samples), &mut stats);
         }
 
         // Composite: scaled scene to the target, then the mirror panel.
@@ -1338,7 +1396,8 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw_scene(&self, pass: &mut wgpu::RenderPass<'_>, pipes: &Pipes, globals: &wgpu::BindGroup, slot: &FrameSlot, lay: &FrameLayout, cam: &PassCam, stats: &mut RenderStats) {
+    /// `view`: (rich-rider view index, the pass's sample count).
+    fn draw_scene(&self, pass: &mut wgpu::RenderPass<'_>, pipes: &Pipes, globals: &wgpu::BindGroup, slot: &FrameSlot, lay: &FrameLayout, cam: &PassCam, view: (usize, u32), stats: &mut RenderStats) {
         let dynbuf = &slot.dynbuf;
         pass.set_bind_group(0, globals, &[]);
         // Static world (opaque, drawn before the sky so the sky only shades what is left).
@@ -1396,6 +1455,20 @@ impl Renderer {
                 stats.triangles += count / 3 * n;
             }
         }
+
+        // Rich riders: opaque, same depth buffer, before the sky so it only shades what is left.
+        #[cfg(feature = "characters")]
+        if let (Some(r), true) = (&self.rich, self.diag.meshes) {
+            let (calls, tris) = r.draw(pass, view.0, view.1);
+            if calls > 0 {
+                stats.draw_calls += calls;
+                stats.triangles += tris as u32;
+                // The character pipelines bound their own group 0.
+                pass.set_bind_group(0, globals, &[]);
+            }
+        }
+        #[cfg(not(feature = "characters"))]
+        let _ = view;
 
         // Sky: full-screen at the far plane, depth-tested, so only uncovered pixels run it.
         if self.diag.sky {

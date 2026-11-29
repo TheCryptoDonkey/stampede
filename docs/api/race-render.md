@@ -50,6 +50,20 @@ fn stats(&self) -> RenderStats                 // { draw_calls, triangles, parti
 fn ground_height(&self, x: f32, z: f32) -> f32 // road plane / terrain under a point (CPU)
 ```
 
+Feature `characters` (off by default; the app's feature of the same name turns it on) adds rich riders:
+
+```rust
+fn load_rich_rider(&mut self, device: &Device, queue: &Queue, asset: &character::CharacterAsset) -> RichRiderInfo
+```
+
+Every pose with `rich_rider` set then gets that glTF character, skinned and toon-shaded with an outline, in
+place of the built-in jockey's body while mounted (saddle and held props stay; a jockey on foot keeps the
+built-in figure). It is drawn inside the main and mirror passes (same depth buffer, MSAA, fog and sun), after
+the instanced meshes and before the sky, sits in the jockey's frame anchored by its `hips` joint, and plays
+its `Ride` clip by gait phase (one loop = two steps). Without a loaded character the flag does nothing.
+`character` itself (`CharacterAsset`, `CharacterRenderer`, `CharView`) knows nothing of races and can draw
+into any pass with matching colour and depth formats, or standalone (`examples/charview.rs`).
+
 Free functions and constants:
 
 ```rust
@@ -80,7 +94,7 @@ capture::{Offscreen, SHOT_FORMAT}     // headless target + RGBA read-back (write
 
 `wheel` forces the Sonic leg wheel at any speed (the speed-driven wheel above ~36 m/s is unchanged; the larger of the two wins). Set it from the presenter: ease towards 1 while drifting (about 0.12 s in, 0.25 s out) and hold 1 while trumping. The wheel turns at 5 rev/s or more at any speed (a whole number of turns per `gait_phase` cycle, so keep feeding the sim's gait phase), and the effects are louder than for plain speed: five ghost legs, a denser ring, a bright disc. `drift_tier` (same 0..3 as the emitter) tints the ring, disc glints and streaks blue, orange or purple; tier 0 keeps the leg colour. `trumping` (Laser Trump) forces a full wheel, pitches the body forward, and draws a flickering green-white laser beam 8 m long straight back from the tail along `yaw`, with a glare at the source; the particle system also streams green gas puffs and bright motes from the tail (no emitter needed).
 `Accessory::{None, Scarf, Goggles, Crown, StarHeadband, VikingHelmet, Mohawk, ChainShades, Cap}`.
-`hide_head` hides skull, eyes and head accessories (first person); the beak stays.
+`hide_head` hides skull, eyes and head accessories (first person); the beak stays. `rich_rider` asks for the loaded rich rider (feature `characters`).
 
 `Emitter { racer (index into ostriches), dust 0..1+, dust_color, drift_tier 0..3 (1 blue, 2 orange, 3 purple), drifting, wheel 0..1, offroad, boost, burning }`. `wheel` (same value as `OstrichPose::wheel`) adds a big dust plume from the wheel, about twice the plain drifting dust again with larger puffs, thrown back and out of the turn (the side opposite `OstrichPose::lean`, random when upright); it needs `dust` > 0, so none in the air.
 `Burst { kind: TargetShatter|CoinSparkle|HitPuff|LandingDust|Lightning, pos, count }`.

@@ -631,6 +631,10 @@ pub struct OstrichPose {
     pub accessory: Accessory,
     /// Hide the head, eyes and accessory (first-person camera).
     pub hide_head: bool,
+    /// Seat the rich rider loaded with `Renderer::load_rich_rider` (feature
+    /// `characters`) in place of the built-in jockey's body while mounted.
+    /// Ignored when none is loaded.
+    pub rich_rider: bool,
 }
 
 impl Default for OstrichPose {
@@ -680,6 +684,7 @@ impl Default for OstrichPose {
             accent: [0.85, 0.15, 0.12],
             accessory: Accessory::None,
             hide_head: false,
+            rich_rider: false,
         }
     }
 }
