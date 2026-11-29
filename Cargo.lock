@@ -661,6 +661,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "character-render"
+version = "0.4.16"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "gltf",
+ "png",
+ "pollster",
+ "wgpu",
+]
+
+[[package]]
 name = "cipher"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3551,8 +3563,8 @@ name = "race-render"
 version = "0.4.16"
 dependencies = [
  "bytemuck",
+ "character-render",
  "glam",
- "gltf",
  "log",
  "png",
  "pollster",

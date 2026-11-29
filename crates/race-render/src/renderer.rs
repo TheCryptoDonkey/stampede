@@ -997,6 +997,9 @@ impl Renderer {
         }
 
         // Ostriches (a rich rider replaces the jockey's body: feature `characters`).
+        // The lowest graphics tier keeps the built-in jockeys.
+        #[cfg(feature = "characters")]
+        let rich_tier = self.quality != Quality::Battery;
         #[cfg(feature = "characters")]
         if let Some(r) = self.rich.as_mut() {
             r.begin_frame();
@@ -1004,7 +1007,7 @@ impl Renderer {
         for p in &scene.ostriches {
             #[cfg(feature = "characters")]
             let parts = match self.rich.as_mut() {
-                Some(r) if crate::rich_rider::RichRiders::wants(p) => {
+                Some(r) if rich_tier && crate::rich_rider::RichRiders::wants(p) => {
                     r.push(p);
                     crate::ostrich::ostrich_parts_without_jockey_body(p, time)
                 }

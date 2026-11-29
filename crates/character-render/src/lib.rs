@@ -1,4 +1,4 @@
-//! Rich characters loaded from glTF binary files (feature `characters`).
+//! Rigged glTF characters, drawn with wgpu. See the crate README.
 //!
 //! CPU side: [`CharacterAsset::load`] reads meshes, base colour (factor and
 //! texture), skins and animation clips; [`CharacterAsset::pose`] samples a clip
@@ -8,8 +8,8 @@
 //! outline, either inside a pass another renderer owns (sharing its colour and
 //! depth targets) or on its own.
 //!
-//! Nothing here knows about races, tracks or ostriches: the game's glue
-//! (`rich_rider.rs`) places the characters.
+//! Nothing here knows about any game: the caller places the characters, picks
+//! the clip and time, and supplies the camera and light. The crate only draws.
 //!
 //! GLES 3 rules kept: no storage buffers, no `instance_index`, no dynamic
 //! offsets. Joint palettes live in an `Rgba32Float` texture (one row per
@@ -79,7 +79,7 @@ enum Prop {
 enum Interp {
     Step,
     Linear,
-    /// Only the key values are used (tangents ignored): a spike shortcut.
+    /// Only the key values are used (tangents ignored): a shortcut.
     Cubic,
 }
 
@@ -169,7 +169,7 @@ fn to_rgba(d: &gltf::image::Data) -> Image {
                 rgba.extend_from_slice(&[p[0], p[0], p[0], p[1]]);
             }
         }
-        _ => rgba.resize(n * 4, 255), // 16/32-bit formats: not needed for the spike
+        _ => rgba.resize(n * 4, 255), // 16/32-bit formats: not supported
     }
     Image { w: d.width, h: d.height, rgba }
 }
@@ -328,7 +328,7 @@ impl CharacterAsset {
             materials.push(Material { base: [0.8, 0.8, 0.8, 1.0], texture: None, double_sided: false });
         }
         // Only base-colour images are decoded into RGBA and uploaded; the others
-        // (normal, metal/rough, emissive) are unused by this spike.
+        // (normal, metal/rough, emissive) are unused.
         let used: Vec<bool> = (0..images.len()).map(|i| materials.iter().any(|m| m.texture == Some(i))).collect();
         let mut texture_bytes = 0;
         let mut imgs = Vec::new();
@@ -595,7 +595,7 @@ pub struct CharView {
 }
 
 impl CharView {
-    /// The spike viewer's light: a warm sun, cool sky, no fog, linear output.
+    /// The viewer's light: a warm sun, cool sky, no fog, linear output.
     pub fn studio(view_proj: Mat4, cam_pos: Vec3, sun_dir: Vec3, target_px: (u32, u32)) -> CharView {
         CharView {
             view_proj,

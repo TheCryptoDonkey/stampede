@@ -1,18 +1,101 @@
-//! Spike viewer for rich characters: no window, renders offscreen, writes PNGs
+//! Viewer for rigged characters: no window, renders offscreen, writes PNGs
 //! and prints timing.
 //!
-//! cargo run -p race-render --features characters --example charview --release -- \
+//! cargo run -p character-render --example charview --release -- \
 //!     <file.glb> <out_dir> <prefix> [--anim <name|index>] [--plain] [--height m]
 //!     [--max-tex px] [--msaa 1|4] [--frames n] [--count n (default 1, 8, 16)] <turntable|strip|crowd|timing|info>...
 //! Env: WGPU_BACKEND=gl to force the GL backend.
 
 use glam::{Mat4, Vec3};
-use race_render::capture::Offscreen;
-use race_render::character::{CharDraw, CharView, CharacterAsset, CharacterRenderer};
-use race_render::Camera;
+use character_render::{CharDraw, CharView, CharacterAsset, CharacterRenderer};
 use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+
+/// Offscreen output format: sRGB so the read-back bytes are display-ready.
+const SHOT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+struct Camera {
+    eye: Vec3,
+    target: Vec3,
+    up: Vec3,
+    fov_y: f32,
+    near: f32,
+    far: f32,
+}
+
+impl Camera {
+    fn view_proj(&self, aspect: f32) -> Mat4 {
+        Mat4::perspective_rh(self.fov_y, aspect.max(0.01), self.near, self.far) * Mat4::look_at_rh(self.eye, self.target, self.up)
+    }
+}
+
+struct Offscreen {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    size: (u32, u32),
+}
+
+impl Offscreen {
+    fn new(device: &wgpu::Device, w: u32, h: u32) -> Offscreen {
+        Offscreen::with_format(device, w, h, SHOT_FORMAT)
+    }
+
+    /// Any 4-byte colour format (use a non-sRGB one to test that path).
+    fn with_format(device: &wgpu::Device, w: u32, h: u32, format: wgpu::TextureFormat) -> Offscreen {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("charview_offscreen"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        Offscreen { texture, view, size: (w, h) }
+    }
+
+    /// Copy the texture back as tightly packed RGBA8 rows.
+    fn read_rgba(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Vec<u8>, String> {
+        let (w, h) = self.size;
+        let bpr = (w * 4).div_ceil(256) * 256;
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("charview_readback"),
+            size: (bpr * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("charview_readback") });
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &self.texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bpr), rows_per_image: Some(h) },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        queue.submit(std::iter::once(enc.finish()));
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().map_err(|e| e.to_string())?.map_err(|e| format!("map failed: {e}"))?;
+        let data = slice.get_mapped_range();
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            let o = (y * bpr) as usize;
+            out.extend_from_slice(&data[o..o + (w * 4) as usize]);
+        }
+        drop(data);
+        staging.unmap();
+        Ok(out)
+    }
+}
 
 struct Gpu {
     device: wgpu::Device,
@@ -236,7 +319,7 @@ fn main() {
     println!("raw position bounds {:?}  rest-pose skinned bounds {:?}  fitted extent {:?}", asset.raw_bounds, asset.rest_bounds, asset.extent);
     let clip = anim.as_deref().map(|a| asset.clip_index(a).unwrap_or_else(|| panic!("no clip {a}")));
 
-    let mut cr = CharacterRenderer::new(&gpu.device, &gpu.queue, race_render::capture::SHOT_FORMAT, wgpu::TextureFormat::Depth24Plus, 1);
+    let mut cr = CharacterRenderer::new(&gpu.device, &gpu.queue, SHOT_FORMAT, wgpu::TextureFormat::Depth24Plus, 1);
     cr.look.toon = !plain;
     let t1 = Instant::now();
     cr.load(&gpu.device, &gpu.queue, &asset);

@@ -7,7 +7,7 @@
 mod assets;
 mod bridge;
 #[cfg(feature = "characters")]
-pub mod character;
+pub use character_render as character;
 pub mod capture;
 mod color;
 mod decor;
