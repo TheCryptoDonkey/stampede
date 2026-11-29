@@ -537,7 +537,7 @@ pub struct CharLook {
 
 impl Default for CharLook {
     fn default() -> Self {
-        CharLook { toon: true, outline_px: 3.0, outline_color: [0.05, 0.04, 0.06] }
+        CharLook { toon: true, outline_px: 3.0, outline_color: [0.004, 0.003, 0.005] }
     }
 }
 

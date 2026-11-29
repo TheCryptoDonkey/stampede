@@ -3,7 +3,7 @@
 //!
 //! cargo run -p race-render --features characters --example charview --release -- \
 //!     <file.glb> <out_dir> <prefix> [--anim <name|index>] [--plain] [--height m]
-//!     [--max-tex px] [--msaa 1|4] [--frames n] <turntable|strip|crowd|timing|info>...
+//!     [--max-tex px] [--msaa 1|4] [--frames n] [--count n (default 1, 8, 16)] <turntable|strip|crowd|timing|info>...
 //! Env: WGPU_BACKEND=gl to force the GL backend.
 
 use glam::{Mat4, Vec3};
@@ -127,7 +127,9 @@ impl Ctx {
     /// Instances on a grid, each at its own animation phase: (palettes, placements, radius).
     fn crowd(&self, n: usize, t: f32) -> (Vec<Vec<glam::Mat4>>, Vec<Placed>, f32) {
         let foot = self.asset.extent.x.max(self.asset.extent.z) * self.height;
-        let (sx, sz) = ((self.asset.extent.x * self.height * 1.5).max(self.height * 0.5), (self.asset.extent.z * self.height * 1.2).max(self.height * 0.5));
+        // Spacing allows for the yaw jitter (up to 0.45 rad) on long bodies.
+        let (ex, ez) = (self.asset.extent.x * self.height, self.asset.extent.z * self.height);
+        let (sx, sz) = (((ex + ez * 0.45) * 1.3).max(self.height * 0.5), ((ez + ex * 0.45) * 1.15).max(self.height * 0.5));
         let cols = (n as f32).sqrt().ceil() as usize;
         let rows = n.div_ceil(cols);
         let mut pals = Vec::new();
@@ -196,6 +198,7 @@ fn main() {
     }
     let (file, out, prefix) = (PathBuf::from(&args[0]), PathBuf::from(&args[1]), args[2].clone());
     let (mut anim, mut plain, mut height, mut max_tex, mut msaa, mut frames) = (None, false, 1.8f32, 2048u32, 4u32, 600usize);
+    let mut counts = vec![1usize, 8, 16];
     let mut cmds = Vec::new();
     let mut it = args[3..].iter();
     while let Some(a) = it.next() {
@@ -207,6 +210,7 @@ fn main() {
             "--max-tex" => max_tex = val().parse().unwrap(),
             "--msaa" => msaa = val().parse().unwrap(),
             "--frames" => frames = val().parse().unwrap(),
+            "--count" => counts = vec![val().parse().unwrap()],
             c => cmds.push(c.to_string()),
         }
     }
@@ -274,7 +278,7 @@ fn main() {
             }
             "crowd" => {
                 let off = Offscreen::new(&cx.gpu.device, w, h);
-                for n in [1usize, 8, 16] {
+                for &n in &counts {
                     let (pals, models, r) = cx.crowd(n, 0.3);
                     let cam = cx.orbit(0.35, r * 0.8, cx.height * 0.4, 0.42, aspect);
                     cx.shot(&format!("crowd_{n:02}"), &off, &cam, &pals, &models, r * 2.5);
@@ -288,7 +292,7 @@ fn main() {
                 for (w, h) in [(1280u32, 720u32), (1920, 1080)] {
                     let off = Offscreen::new(&cx.gpu.device, w, h);
                     let aspect = w as f32 / h as f32;
-                    for n in [1usize, 8, 16] {
+                    for &n in &counts {
                         let (_, _, r) = cx.crowd(n, 0.0);
                         let cam = cx.orbit(0.35, r * 0.8, cx.height * 0.4, 0.42, aspect);
                         let mut times = Vec::with_capacity(frames);
