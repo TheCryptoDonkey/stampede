@@ -732,6 +732,9 @@ impl Default for Kit {
 }
 
 impl Kit {
+    /// No pieces, plain cloth (a riderless bird has no saddle either).
+    pub const BARE: Kit = Kit { head: 0, eyes: 0, neck: 0, cloth: 0, colour: 1 };
+
     /// A varied kit that depends only on `seed` (a seat, a character): bots and
     /// online opponents, whose kit choices are not sent over the network.
     pub fn varied(seed: u32) -> Kit {

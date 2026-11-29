@@ -487,6 +487,7 @@ impl Presenter {
                     if near(pos, 180.0) {
                         let mut npc = character_pose(3);
                         npc.jockey = false;
+                        npc.kit = rr::Kit::BARE;
                         npc.pos = pos;
                         npc.yaw = core::math::yaw_of(sample.right);
                         npc.speed = (sample.width + 4.0) / 1.6;

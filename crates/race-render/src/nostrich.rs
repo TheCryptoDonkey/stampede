@@ -176,10 +176,11 @@ impl Assets {
         })
     }
 
-    /// The kit pieces `kit` asks for.
-    pub fn kit_mask(&self, kit: &Kit) -> u64 {
+    /// The kit pieces `kit` asks for; the saddle only under a jockey.
+    pub fn kit_mask(&self, kit: &Kit, saddle: bool) -> u64 {
         let pick = |m: &[u64], i: u8| m.get(i as usize).copied().unwrap_or(0);
-        pick(&self.head_parts, kit.head) | pick(&self.eye_parts, kit.eyes) | pick(&self.neck_parts, kit.neck) | self.cloth_parts.get(kit.cloth as usize).copied().unwrap_or(self.cloth_parts[0])
+        let cloth = if saddle { self.cloth_parts.get(kit.cloth as usize).copied().unwrap_or(self.cloth_parts[0]) } else { 0 };
+        pick(&self.head_parts, kit.head) | pick(&self.eye_parts, kit.eyes) | pick(&self.neck_parts, kit.neck) | cloth
     }
 
     /// Turn `node` by `angle` about the model-space `axis`, through its own pivot.
@@ -216,15 +217,20 @@ impl Assets {
         for &t in &n.thigh {
             self.turn(pose, t, Vec3::X, -b.pitch);
         }
-        // The neck reaches forward with speed and bows for a bash, the head stays level.
+        // The neck reaches forward with speed above the rider's hands, and bows
+        // from its base for a bash; the head stays level.
         let lb = p.look_back.clamp(0.0, 1.0);
         let lbe = lb * lb * (3.0 - 2.0 * lb);
         let bash = p.bash.clamp(-1.0, 1.0);
-        let reach = 0.10 * b.sfp + 0.05 * b.tw + 0.12 * bash.abs();
-        for &k in &n.neck[..3] {
+        let reach = 0.16 * b.sfp + 0.08 * b.tw;
+        let bow = 0.12 * bash.abs();
+        for &k in &n.neck[4..6] {
             self.turn(pose, k, Vec3::X, reach);
         }
-        self.turn(pose, n.neck[6], Vec3::X, -3.0 * reach + 0.35 * bash.abs());
+        for &k in &n.neck[..3] {
+            self.turn(pose, k, Vec3::X, bow);
+        }
+        self.turn(pose, n.neck[6], Vec3::X, -2.0 * reach - 3.0 * bow + 0.35 * bash.abs());
         // Look-back (towards the bird's left, +X) and bash (positive: to the racer's right).
         let yaw = PI * lbe - 1.35 * bash;
         // The neck leans out to that side first, so the head passes beside the rider, not through it.
@@ -409,7 +415,7 @@ impl Characters {
             model,
             feather: lin.map(|c| c / FEATHER_MEAN),
             kit: srgb3_to_linear(p.kit.colour_rgb()),
-            kit_parts: a.kit_mask(&p.kit),
+            kit_parts: a.kit_mask(&p.kit, p.jockey),
         });
         let root = crate::ostrich::body_motion(p).root;
         let to_game = Mat4::from_scale(Vec3::splat(SCALE));
@@ -425,7 +431,9 @@ impl Characters {
             let t = r.clip.map_or(0.0, |c| p.gait_phase.rem_euclid(1.0) * r.asset.clips[c].duration);
             self.riders.push((m, t));
         }
-        Placed { root, body: unit(world[a.nodes.body]), head, seat, eyes }
+        // The body frame in the bird's own axes (the bone's are rolled), at the hips.
+        let body = unit(world[a.nodes.body] * Mat4::from_quat(a.rest_rot[a.nodes.body].inverse()));
+        Placed { root, body, head, seat, eyes }
     }
 
     pub fn count(&self) -> usize {

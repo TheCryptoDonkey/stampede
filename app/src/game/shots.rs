@@ -402,7 +402,7 @@ impl Screen for TrackView {
         if mirror_on {
             poses[0].look_back = 1.0;
         }
-        // Dev: `STAMPEDE_POSE=lookback|jump|run` puts the player's ostrich in that moment.
+        // Dev: `STAMPEDE_POSE=lookback|jump|run|sprint` puts the player's ostrich in that moment.
         match crate::dev::var("STAMPEDE_POSE").as_deref() {
             Some("lookback") => poses[0].look_back = 1.0,
             Some("jump") => {
@@ -412,6 +412,10 @@ impl Screen for TrackView {
             }
             Some("run") => {
                 poses[0].speed = 24.0;
+                poses[0].gait_phase = 0.3;
+            }
+            Some("sprint") => {
+                poses[0].speed = 40.0;
                 poses[0].gait_phase = 0.3;
             }
             _ => {}
