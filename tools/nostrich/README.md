@@ -39,3 +39,10 @@ cp kit/nostrich_kit.glb    ../../assets/nostrich/nostrich_kit.glb
 
 Everything the scripts write (.blend, .glb, .png, .json, logs) is ignored by git; only the scripts and
 this file are kept.
+
+`rider/ride_nostrich.py` re-poses the rich rider (a community character, never committed) for the Nostrich:
+`blender -b -P ride_nostrich.py -- <download.glb> <rider.glb> [target_tris] [max_tex] [lift] [scale]`.
+It auto-rigs the download and keys a seated `Ride` clip for the game's placement, `anchor_saddle` ·
+T(0, lift, 0) · S(scale) (lift 0.3189, scale 1.21; `race-render/src/nostrich.rs` uses the same numbers).
+Its constants are fitted to that character's proportions. The output's SHA-256 goes into
+`assets/characters.toml` as `processed_sha256`; the file itself goes in `assets-local/characters/`.

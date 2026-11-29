@@ -6,11 +6,12 @@
 # processed_sha256. The credit shown and logged comes from this file.
 #
 # source_sha256: the original download. processed_sha256: the file in the game (auto-rigged,
-# decimated, seated Ride clip, base colour only at 1024 px; made with ride.py).
+# decimated, Ride clip seated on the Nostrich, base colour only at 1024 px; made with
+# tools/nostrich/rider/ride_nostrich.py).
 
 [[character]]
 name = "rootzoll"
 credit = "rootzoll, community character from https://join.600.wtf/"
 source_url = "https://blossom.bimcvp.com/81189f292bd92f6c24e3de9bd1c2ada7d6099bf2cb94e46a381b62f94836aa8b"
 source_sha256 = "81189f292bd92f6c24e3de9bd1c2ada7d6099bf2cb94e46a381b62f94836aa8b"
-processed_sha256 = "d101d4dc65d31b4744adb757cc15c8fcfdba9965fa2f0f9ba64430bf9d82fced"
+processed_sha256 = "de42210f3ccfe8a7dc00a76512f85a2a5c84b6c070dca663803b15fcf844d3a0"
