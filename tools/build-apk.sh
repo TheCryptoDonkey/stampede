@@ -21,6 +21,10 @@
 #                                        # manifest, so `adb shell debuggerd -b <pid>`
 #                                        # shows symbolised native stacks. Never ship.
 #   STAMPEDE_QUIET=1 DIAG=1 tools/build-apk.sh  # silent device checks; keeps saved audio settings
+#   CHARACTERS=1 tools/build-apk.sh      # test builds only: the `characters` feature (rich
+#                                        # riders), and assets-local/characters/ (git-ignored,
+#                                        # third-party) packed as assets/characters/ when present.
+#                                        # Never for a release. Without it nothing changes.
 #
 # Outputs (outside the repo):
 #   ${OUT:-~/.cache/stampede-android/out}/stampede_<version>_<abi>.apk
@@ -67,6 +71,7 @@ RELEASE_KEYSTORE="$HOME/.stampede-release/stampede.keystore"
 if [ -z "${KEYSTORE:-}" ] && [ -f "$RELEASE_KEYSTORE" ]; then KEYSTORE="$RELEASE_KEYSTORE"; fi
 KEYSTORE="${KEYSTORE:-$CACHE/debug.keystore}"
 DIAG="${DIAG:-0}"
+CHARACTERS="${CHARACTERS:-0}"
 MIN_SDK="$(sed -n 's/.*minSdkVersion="\([0-9]*\)".*/\1/p' "$ANDROID_DIR/AndroidManifest.xml" | head -1)"
 
 for tool in aapt2 zipalign apksigner; do
@@ -95,7 +100,9 @@ if [ -n "${FREE_KB:-}" ] && [ "$FREE_KB" -lt 2097152 ]; then
     echo "WARNING: only $((FREE_KB / 1024)) MB free on the build disk (< 2 GB); the build may fail. Free space first." >&2
 fi
 
-echo "ABI=$ABI PROFILE=$PROFILE JOBS=$JOBS minSdk=$MIN_SDK DIAG=$DIAG"
+echo "ABI=$ABI PROFILE=$PROFILE JOBS=$JOBS minSdk=$MIN_SDK DIAG=$DIAG CHARACTERS=$CHARACTERS"
+FEATURES=""
+[ "$CHARACTERS" = "1" ] && FEATURES="--features characters"
 DEBUG_MODE=""
 export STAMPEDE_DIAG="$DIAG"
 # Keep one Cargo cache for quiet checks and shipping builds. Strip the copied
@@ -123,7 +130,7 @@ REL_FLAG=""
 [ "$PROFILE" = "release" ] && REL_FLAG="--release"
 ( cd "$REPO" && RUSTFLAGS="${RUSTFLAGS:-} -Clink-arg=-lc++abi" nice -n "$NICE" \
     cargo ndk -t "$ABI" -P "$MIN_SDK" -o "$STAGE/lib_cargo" \
-    build $REL_FLAG -p stampede --lib -j "$JOBS" )
+    build $REL_FLAG -p stampede --lib $FEATURES -j "$JOBS" )
 cp "$STAGE/lib_cargo/$ABI/$LIB" "$STAGE/lib/$ABI/"
 if [ "$DIAG" = "0" ]; then
     LLVM_STRIP=""
@@ -192,6 +199,17 @@ mapfile -t CLASS_FILES < <(find "$STAGE/classes" -name '*.class' | sort)
 echo ">>> [4/6] adding lib/$ABI/$LIB and classes.dex"
 ( cd "$STAGE" && zip -q -r "$OUT/unaligned.apk" lib )
 zip -q -j "$OUT/unaligned.apk" "$STAGE/dex/classes.dex"
+# Test builds: the rich rider's character, stored uncompressed.
+if [ "$CHARACTERS" = "1" ]; then
+    if [ -f "$REPO/assets-local/characters/rider.glb" ] && [ -f "$REPO/assets-local/characters/rider.json" ]; then
+        mkdir -p "$STAGE/apk/assets/characters"
+        cp "$REPO/assets-local/characters/rider.glb" "$REPO/assets-local/characters/rider.json" "$STAGE/apk/assets/characters/"
+        ( cd "$STAGE/apk" && zip -q -0 -r "$OUT/unaligned.apk" assets )
+        echo "    packed assets/characters/ ($(du -ch "$STAGE"/apk/assets/characters/* | tail -1 | cut -f1))"
+    else
+        echo "    no assets-local/characters/rider.glb + rider.json: the built-in jockeys ride"
+    fi
+fi
 
 # ── 5. Align (16 KB pages for Android 15+ devices) ──────────────────────────
 echo ">>> [5/6] zipalign"
@@ -206,6 +224,7 @@ if [ ! -f "$KEYSTORE" ]; then
         -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
 fi
 APK="$OUT/stampede_${VERSION}_${ABI}.apk"
+[ "$CHARACTERS" = "1" ] && APK="$OUT/stampede_${VERSION}_${ABI}_characters.apk"
 echo ">>> [6/6] apksigner ($KEYSTORE)"
 "$BUILD_TOOLS/apksigner" sign \
     --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \

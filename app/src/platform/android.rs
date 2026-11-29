@@ -79,6 +79,24 @@ fn app() -> Option<AndroidApp> {
     shared().app.clone()
 }
 
+/// The bytes of `name` in the APK's `assets/`, if it is there.
+#[cfg(feature = "characters")]
+pub fn asset(name: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let app = app()?;
+    let cname = std::ffi::CString::new(name).ok()?;
+    let mut a = app.asset_manager().open(&cname)?;
+    let mut out = Vec::with_capacity(a.length());
+    a.read_to_end(&mut out).ok()?;
+    Some(out)
+}
+
+/// An Android system property (`adb shell setprop NAME VALUE`), trimmed; empty when unset.
+#[cfg(feature = "characters")]
+pub fn system_property(name: &str) -> String {
+    std::process::Command::new("getprop").arg(name).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+}
+
 pub(crate) fn sdk() -> i32 {
     AndroidApp::sdk_version()
 }

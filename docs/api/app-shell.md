@@ -177,6 +177,11 @@ character in `assets-local/characters/rider.glb` (or `STAMPEDE_CHARACTERS_DIR`),
 which needs its `rider.json` sidecar (name, credit, source SHA-256). That folder
 is git-ignored; without the file the game draws today's jockeys. With developer
 hooks on, `STAMPEDE_BENCH=N` in a `--shot` run times N painted frames.
+Android test builds: `CHARACTERS=1 tools/build-apk.sh` turns the feature on and
+packs `assets-local/characters/` into the APK's `assets/characters/` (the game
+reads it from there); the switch is the system property
+`debug.stampede.rich_rider` (`adb shell setprop debug.stampede.rich_rider all`,
+then restart the game; unset means `player`). Never for a release.
 
 ## Lifecycle notes (ported, do not undo)
 
