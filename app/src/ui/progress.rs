@@ -528,6 +528,65 @@ pub fn wear_attire(p: &mut Profile, character: u8, slot: usize, id: u8) -> Resul
     Ok(price)
 }
 
+/// The kit slots in wardrobe order: name and the choices each offers (the kit colour last).
+pub const KIT_SLOTS: [(&str, &[&str]); 5] = [
+    ("Head", &race_render::KIT_HEADS),
+    ("Eyes", &race_render::KIT_EYES),
+    ("Neck", &race_render::KIT_NECKS),
+    ("Saddle", &race_render::KIT_CLOTHS),
+    ("Colour", &[]),
+];
+
+/// The kit the player's Nostrich wears with `character`: the free pieces saved in the profile,
+/// with the ostrich accessory that character wears (bought scarf, crown or goggles) put on its
+/// piece. A piece the game sells shows only through owned, worn attire.
+pub fn player_kit(p: &Profile, character: u8) -> race_render::Kit {
+    race_render::Kit::from(p.kit).without_paid().with_attire(p.progress.worn_accessory(character))
+}
+
+/// The kit piece in `slot` (a [`KIT_SLOTS`] index; out of range reads 0) as worn now by the
+/// profile's character, bought attire included.
+pub fn kit_choice(p: &Profile, slot: usize) -> u8 {
+    let k = player_kit(p, p.character);
+    [k.head, k.eyes, k.neck, k.cloth, k.colour].get(slot).copied().unwrap_or(0)
+}
+
+/// The attire id that sells piece `value` of kit `slot` (0 when it is free or the slot sells nothing).
+pub fn kit_piece_attire(slot: usize, value: u8) -> u8 {
+    if slot < 3 { race_render::paid_attire(slot, value) } else { 0 }
+}
+
+/// Why a kit piece could not be put on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KitError {
+    /// The piece is sold as this attire id (1 scarf, 2 crown, 3 goggles) and the player has not bought it.
+    Locked(u8),
+}
+
+/// Put the piece `value` (wrapped into the slot's table) on `slot`. Free pieces just change the
+/// kit. A piece the game sells needs the attire bought: it then wears that attire (one
+/// ostrich accessory at a time, as ever), otherwise nothing changes and `Locked` says which to
+/// buy. Moving off a worn paid piece takes the attire off.
+pub fn set_kit(p: &mut Profile, slot: usize, value: i32) -> Result<(), KitError> {
+    let n = if slot == 4 { race_render::KIT_COLOURS.len() } else { KIT_SLOTS.get(slot).map_or(0, |s| s.1.len()) } as i32;
+    if n == 0 { return Ok(()); }
+    let v = value.rem_euclid(n) as u8;
+    let id = kit_piece_attire(slot, v);
+    let c = p.character.min(7) as usize;
+    if id != 0 {
+        if !owns_attire(p, 0, id) { return Err(KitError::Locked(id)); }
+        p.progress.attire_equipped[c][0] = id;
+        return Ok(());
+    }
+    // A free piece: if the worn attire sits in this slot, it comes off.
+    if matches!(race_render::attire_piece(p.progress.worn_accessory(c as u8)), Some((s, _)) if s == slot) {
+        p.progress.attire_equipped[c][0] = 0;
+    }
+    let k = &mut p.kit;
+    match slot { 0 => k.head = v, 1 => k.eyes = v, 2 => k.neck = v, 3 => k.cloth = v, _ => k.colour = v }
+    Ok(())
+}
+
 /// "1,840" style number.
 pub fn grouped(n: u64) -> String {
     let s = n.to_string();
@@ -578,6 +637,85 @@ mod attire_tests {
         assert_eq!(wear_attire(&mut p, character, 0, 1), Ok(0));
         assert_eq!(p.progress.sats, 45, "wearing an owned accessory is free");
         assert_eq!(wear_attire(&mut p, character, 1, 200), Err(BuyError::NotForSale));
+    }
+
+    #[test]
+    fn free_kit_choices_cost_nothing_and_wrap_round_each_table() {
+        let mut p = Profile::default();
+        assert_eq!(kit_choice(&p, 0), 1, "the default head is the helmet");
+        set_kit(&mut p, 0, -1).unwrap();
+        assert_eq!(kit_choice(&p, 0), 4, "before None comes the last head");
+        set_kit(&mut p, 4, 8).unwrap();
+        assert_eq!(kit_choice(&p, 4), 0, "after the last colour comes the first");
+        set_kit(&mut p, 1, 2).unwrap();
+        set_kit(&mut p, 9, 1).unwrap();
+        assert_eq!((p.kit.eyes, p.progress.sats), (2, 0));
+        for (slot, (_, names)) in KIT_SLOTS.iter().enumerate().take(4) {
+            set_kit(&mut p, slot, names.len() as i32 - 1).unwrap();
+            assert_eq!(kit_choice(&p, slot) as usize, names.len() - 1);
+        }
+    }
+
+    #[test]
+    fn an_unowned_paid_piece_cannot_be_selected_or_saved() {
+        let mut p = Profile::default();
+        for (slot, value, id) in [(2usize, 1u8, 1u8), (0, 3, 2), (1, 1, 3)] {
+            let before = p.clone();
+            assert_eq!(set_kit(&mut p, slot, value as i32), Err(KitError::Locked(id)));
+            assert_eq!(p, before, "a refused piece changes nothing");
+            assert_ne!(kit_choice(&p, slot), value);
+            let k = player_kit(&p, p.character);
+            assert_ne!([k.head, k.eyes, k.neck][slot], value);
+        }
+        // A hand-edited or old file naming every paid piece: loading takes them off.
+        let dir = std::env::temp_dir().join(format!("stampede-profile-paid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("profile.json"), r#"{"kit":{"head":3,"eyes":1,"neck":1,"cloth":2,"colour":4}}"#).unwrap();
+        let mut loaded = Profile::load(&dir);
+        assert_eq!((loaded.kit.head, loaded.kit.eyes, loaded.kit.neck), (0, 0, 0));
+        assert_eq!((loaded.kit.cloth, loaded.kit.colour), (2, 4), "free choices stay");
+        let k = player_kit(&loaded, loaded.character);
+        assert_eq!((k.head, k.eyes, k.neck), (0, 0, 0), "nothing paid is drawn");
+        // Owning one piece does not unlock the others, and nothing paid is written to the kit.
+        loaded.progress.sats = 500;
+        let character = loaded.character;
+        wear_attire(&mut loaded, character, 0, 2).unwrap();
+        assert_eq!(set_kit(&mut loaded, 2, 1), Err(KitError::Locked(1)));
+        loaded.save(&dir);
+        let again = Profile::load(&dir);
+        assert_eq!((again.kit.head, again.kit.eyes, again.kit.neck), (0, 0, 0));
+        assert_eq!(player_kit(&again, again.character).head, 3, "the owned, worn crown shows");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn owned_attire_shows_as_the_matching_piece_and_the_kit_tab_wears_it() {
+        let mut p = Profile::default();
+        p.progress.sats = 500;
+        let c = p.character;
+        // The player's own worn attire shows, character by character.
+        wear_attire(&mut p, c, 0, 1).unwrap();
+        assert_eq!(player_kit(&p, c).neck, 1, "scarf");
+        wear_attire(&mut p, c, 0, 3).unwrap();
+        let k = player_kit(&p, c);
+        assert_eq!((k.eyes, k.neck), (1, 0), "goggles replace the scarf: one accessory at a time");
+        let other = (c + 1) % 8;
+        assert_eq!(player_kit(&p, other).eyes, 0, "another character wears nothing paid");
+        // Bought attire can be picked in the Kit tab; it equips, and moving off it takes it off.
+        assert_eq!(set_kit(&mut p, 0, 3), Err(KitError::Locked(2)), "the crown is not bought yet");
+        wear_attire(&mut p, c, 0, 2).unwrap();
+        assert_eq!((kit_choice(&p, 0), kit_choice(&p, 1)), (3, 0));
+        set_kit(&mut p, 1, 1).unwrap();
+        assert_eq!((kit_choice(&p, 0), kit_choice(&p, 1)), (1, 1), "goggles from the Kit tab replace the crown; the helmet is back");
+        set_kit(&mut p, 0, 3).unwrap();
+        assert_eq!((kit_choice(&p, 0), p.progress.worn_accessory(c)), (3, 2));
+        set_kit(&mut p, 0, 2).unwrap();
+        assert_eq!((kit_choice(&p, 0), p.progress.worn_accessory(c)), (2, 0), "a cap takes the crown off");
+        // Unrelated slots leave the worn attire alone.
+        wear_attire(&mut p, c, 0, 3).unwrap();
+        set_kit(&mut p, 2, 3).unwrap();
+        assert_eq!(p.progress.worn_accessory(c), 3);
+        assert_eq!((kit_choice(&p, 1), kit_choice(&p, 2)), (1, 3));
     }
 
     #[test]

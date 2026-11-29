@@ -171,6 +171,40 @@ returned (includes waiting in Fifo `present`, so it tracks the interval).
 Xe, X11) Fifo surface acquire blocks ~1 s per frame (Twang Thang does the
 same), so use it for desktop runs.
 
+Rich riders (cargo feature `characters`, on by default; see `app/src/game/rich.rs`):
+the player rides as the character in `assets-local/characters/rider.glb` (or
+`STAMPEDE_CHARACTERS_DIR`; the APK's `assets/characters/` on Android) whenever that
+file is present, except on the lowest graphics tier. The file's SHA-256 must be listed
+as `processed_sha256` in `assets/characters.toml` (compiled in), which also gives the
+credit; every entry needs a non-empty `permission` line (who allowed it, and when), and
+the manifest is refused without one. An unlisted file is refused and the game draws
+today's jockeys, as it does with no file. That folder is git-ignored. `STAMPEDE_RICH_RIDER=off|player|all` (default
+`player`) overrides who rides rich. With developer hooks on, `STAMPEDE_BENCH=N` in a
+`--shot` run times N painted frames.
+Android: `tools/build-apk.sh` packs nothing by default. Only an explicit `CHARACTERS=1`
+packs `assets-local/characters/rider.glb` into the APK's `assets/characters/`, and then
+only when the file is listed with a `permission` line (it refuses an unlisted file, a
+missing file and an entry without permission, and prints the permission it packs under).
+`CHARACTERS=0` is the default. The `characters` feature stays on in every build: the
+Nostrich is our own art and always ships. Desktop builds still load
+`assets-local/characters/` on their own. The switch is the system
+property `debug.stampede.rich_rider` (`adb shell setprop debug.stampede.rich_rider all`,
+then restart the game; unset means `player`).
+The Nostrich (our own bird, compiled in) is drawn wherever an ostrich is, except on the
+Low tier and in first person; `STAMPEDE_RICH_BIRD=off` (Android: `debug.stampede.rich_bird`)
+keeps the procedural bird and the built-in jockeys everywhere, frame for frame as before.
+The player's kit (head, eyes, neck, saddle cloth, colour) is chosen on the wardrobe's Kit
+tab and kept in `profile.json` as `kit`; other racers wear `present::racer_kit(seat,
+character, ostrich attire)`, since kit choices are not sent over the network.
+Three kit pieces are the game's paid ostrich attire (`race_render::PAID_PIECES`: scarf = neck 1,
+crown = head 3, goggles = eyes 1; ids 1, 2, 3, bought for banked Bitcoin on the Attire tab, shared by
+every character, one worn per character). `profile.kit` holds free pieces only (`KitChoice::sanitize`
+strips any paid one); `progress::player_kit(profile, character)` is that kit with the character's
+worn, owned accessory put on its piece. On the Kit tab an unbought piece shows a locked "Buy" tap
+(`progress::set_kit` answers `KitError::Locked`); a bought one wears that attire, and moving off it
+takes it off. The free default (no `kit` in the file) is helmet, bare eyes and neck, plain cloth, orange.
+`racer_kit` and `Kit::varied` give other racers free pieces only, plus the piece their protocol attire names.
+
 ## Lifecycle notes (ported, do not undo)
 
 - Surface dropped in `suspended`, rebuilt in `resumed`; the GPU device and

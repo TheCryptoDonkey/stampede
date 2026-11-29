@@ -6,6 +6,8 @@
 
 mod assets;
 mod bridge;
+#[cfg(feature = "characters")]
+pub use character_render as character;
 pub mod capture;
 mod color;
 mod decor;
@@ -13,6 +15,8 @@ mod mesh;
 mod meshes;
 mod ostrich;
 mod riders;
+#[cfg(feature = "characters")]
+mod nostrich;
 mod particles;
 mod props;
 mod renderer;
@@ -24,5 +28,7 @@ pub use meshes::{build_mesh, MeshId};
 pub use riders::{knock_fx, KnockFx, SMASH_SECS, THROW_SECS};
 pub use ostrich::{eye_positions, first_person_eye, foot_positions, head_transform, ostrich_parts, FirstPersonEye, OstrichPart};
 pub use renderer::{ease_out_elastic, Diag, Renderer, MIRROR_H, MIRROR_W};
+#[cfg(feature = "characters")]
+pub use nostrich::{nostrich_head, RichRiderInfo};
 pub use types::*;
 pub use world::GroundQuery;

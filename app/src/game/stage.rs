@@ -60,6 +60,30 @@ pub fn render_quality(q: Quality) -> race_render::Quality {
     }
 }
 
+/// The tier the stage draws at: the setting (or the diag override), capped by the
+/// frame-time governor unless that is switched off. As `draw` works it out.
+fn drawn_quality() -> race_render::Quality {
+    let diag = diag_poll();
+    let wanted = match diag.and_then(|d| d.1) {
+        Some(t) => from_level(t),
+        None => QUALITY.with(|c| c.get()),
+    };
+    if diag.is_some_and(|d| d.2) {
+        return wanted;
+    }
+    GOV.with(|g| from_level(level(wanted).min(g.borrow().cap)))
+}
+
+/// Is `p` drawn as the Nostrich this frame? Asks the renderer, so the answer is the
+/// renderer's own (its tier, whether the bird loaded); the scene is built before `draw`,
+/// so that is the tier of the last frame. Before the renderer exists (the first frame,
+/// or a headless shot) it predicts the tier `draw` will pick.
+#[cfg(feature = "characters")]
+pub fn draws_nostrich(p: &race_render::OstrichPose) -> bool {
+    let asked = GFX.with(|g| g.try_borrow().ok().and_then(|g| g.as_ref().map(|g| g.renderer.draws_nostrich(p))));
+    asked.unwrap_or_else(|| super::rich::bird() && !p.hide_head && drawn_quality() != race_render::Quality::Battery)
+}
+
 /// Graphics quality for everything the stage draws (Settings: Low/Balanced/High).
 pub fn set_quality(q: Quality) {
     let rq = render_quality(q);
@@ -263,7 +287,8 @@ pub fn draw(pass: &mut ScenePass, key: WorldKey, geom: impl FnOnce() -> Arc<Worl
         }
         let g = slot.get_or_insert_with(|| {
             let t0 = std::time::Instant::now();
-            let renderer = Renderer::new(pass.device, pass.queue, pass.format, quality);
+            let mut renderer = Renderer::new(pass.device, pass.queue, pass.format, quality);
+            super::rich::attach(&mut renderer, pass.device, pass.queue);
             log::info!("stage: renderer created in {:.1} ms ({:?}, {:?})", t0.elapsed().as_secs_f32() * 1000.0, pass.format, quality);
             ManuallyDrop::new(Gfx { renderer, format: pass.format, device_id: pass.device_id, size: (0, 0), world: None, custom_generation: 0, quality })
         });
@@ -416,7 +441,8 @@ pub fn warm_renderer(pass: &mut ScenePass, track: Option<TrackId>) {
         let quality = QUALITY.with(|c| c.get());
         let g = slot.get_or_insert_with(|| {
             let t0 = std::time::Instant::now();
-            let renderer = Renderer::new(pass.device, pass.queue, pass.format, quality);
+            let mut renderer = Renderer::new(pass.device, pass.queue, pass.format, quality);
+            super::rich::attach(&mut renderer, pass.device, pass.queue);
             log::info!("stage: renderer warmed in {:.1} ms", t0.elapsed().as_secs_f32() * 1000.0);
             ManuallyDrop::new(Gfx { renderer, format: pass.format, device_id: pass.device_id, size: (0, 0), world: None, custom_generation: 0, quality })
         });
@@ -574,6 +600,7 @@ fn paint_garage(st: &mut StageState, pass: &mut ScenePass, character: u8, attire
     let mut p = character_pose(character);
     super::present::apply_variant(&mut p, character, attire[0]);
     p.rider = character;
+    p.kit = crate::platform::data_dir::player_kit().without_paid().with_attire(attire[1]);
     p.attire = [attire[1], attire[2]];
     p.accessory = match attire[1] { 1 => race_render::Accessory::Scarf,
         2 => race_render::Accessory::Crown, 3 => race_render::Accessory::Goggles, _ => p.accessory };
@@ -587,7 +614,7 @@ fn paint_garage(st: &mut StageState, pass: &mut ScenePass, character: u8, attire
     shift_focus(&mut cam, focus, pass.size_px);
     let mut scene = FrameScene { camera: cam, time: t, ostriches: vec![p], fog_scale: 0.6, ..Default::default() };
     if p.laser_on {
-        for e in race_render::eye_positions(&p) {
+        for e in super::rich::eye_positions(&p, t) {
             scene.beams.push(race_render::Beam { from: e, to: e + forward(p.yaw) * 14.0 + Vec3::Y * 0.3, width: 0.09, color: [1.0, 0.1, 0.08], intensity: 1.0 });
         }
     }
@@ -602,9 +629,12 @@ fn paint_podium(st: &mut StageState, pass: &mut ScenePass, top3: [Option<u8>; 3]
     let mut poses = Vec::new();
     let offs = [0.0f32, 2.7, -2.7];
     let mut scene = FrameScene { time: t, fog_scale: 0.25, ..Default::default() };
+    // The steps carry characters, not seats: the first step of the player's own ostrich wears the profile kit.
+    let mine = top3.iter().position(|c| *c == Some(crate::platform::data_dir::local_character()));
     for k in 0..3 {
         let Some(character) = top3[k] else { continue };
         let mut p = character_pose(character);
+        p.kit = if mine == Some(k) { crate::platform::data_dir::player_kit() } else { super::present::racer_kit(k, character, 0) };
         let base = spot.pos + spot.right * offs[k];
         p.pos = Vec3::new(base.x, base.y + PODIUM_H[k], base.z);
         p.yaw = yaw_of(-fwd) + (t * 0.9 + k as f32).sin() * 0.12;
@@ -624,7 +654,7 @@ fn paint_podium(st: &mut StageState, pass: &mut ScenePass, top3: [Option<u8>; 3]
     }
     for p in &poses {
         if p.laser_on {
-            for e in race_render::eye_positions(p) {
+            for e in super::rich::eye_positions(p, t) {
                 scene.beams.push(race_render::Beam { from: e, to: e + forward(p.yaw) * 20.0 + Vec3::Y * 6.0, width: 0.1, color: [1.0, 0.1, 0.08], intensity: 1.1 });
             }
         }

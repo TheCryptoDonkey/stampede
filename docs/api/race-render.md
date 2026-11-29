@@ -50,6 +50,50 @@ fn stats(&self) -> RenderStats                 // { draw_calls, triangles, parti
 fn ground_height(&self, x: f32, z: f32) -> f32 // road plane / terrain under a point (CPU)
 ```
 
+Feature `characters` (off by default here; the app turns it on, by default) pulls in the `character-render` crate
+(`docs/api/character-render.md`, re-exported as `race_render::character`) and adds the Nostrich and rich riders:
+
+```rust
+fn load_nostrich(&mut self, device: &Device, queue: &Queue) -> bool        // false if it failed to decode
+fn load_rich_rider(&mut self, device: &Device, queue: &Queue, asset: &character::CharacterAsset) -> Option<RichRiderInfo>
+nostrich_head(pose: &OstrichPose, time: f32) -> Option<(Mat4, [Vec3; 2])> // head frame and eyes as drawn at scene time `time` (no GPU)
+fn draws_nostrich(&self, pose: &OstrichPose) -> bool                       // is this pose drawn as the Nostrich with the renderer's tier?
+```
+
+After `load_nostrich`, every ostrich is drawn as the Nostrich (`assets/nostrich/*.glb`, compiled in): the rigged
+bird and its kit, skinned and toon-shaded with an outline, in the main and mirror passes (same depth buffer,
+MSAA, fog and sun; opaque after the instanced meshes and before the sky, the goggle lenses after the sky). The
+lowest tier (`Quality::Battery`) and a pose with `hide_head` (first person) keep the procedural bird, and so
+does a renderer that never loaded it: those frames are exactly the procedural ones.
+
+- Motion: the procedural rig's root (position, yaw, lean, slope pitch, tumble, knock-offs, flips, `scale`)
+  places the bird at 0.85 game metres per Nostrich unit; its speed lean pitches the `body` bone. The legs play
+  `Run` by `gait_phase` (one loop = two steps), `Idle` when stopped and `Jump` by `tuck`, blended by speed and
+  tuck (no per-racer state). `look_back`, `bash` and the neck's reach at speed turn the neck and head bones.
+- Look: feathers take `body` (tint slot 0), the kit takes `kit` (`Kit { head, eyes, neck, cloth, colour }`;
+  `KIT_HEADS`, `KIT_EYES`, `KIT_NECKS`, `KIT_CLOTHS`, `KIT_COLOURS`; `Kit::varied(seed)` for bots: free pieces only). The scarf (neck 1), crown (head 3) and goggles (eyes 1) are sold as ostrich attire (`PAID_PIECES`, `paid_attire`, `attire_piece`, `Kit::with_attire`, `Kit::without_paid`); `Kit::default()` is free pieces only.
+- Riders: with `load_rich_rider` too, every pose with `rich_rider` set gets that glTF character on the saddle
+  (`anchor_saddle` + 0.3189 Nostrich units up, scale 1.21, its `Ride` clip by gait phase), in the jockey's frame,
+  so throws, tumbles and remount leaps work as for the built-in jockey; held props stay, and a jockey on foot
+  keeps the built-in figure. Without it the built-in jockey sits on the same saddle. Without the Nostrich the
+  rich rider is not drawn.
+- Run legs: the thighs swing up to twice the clip's own with speed (`leg_swing`, from 4 to 28 m/s), because
+  the clip's stance sweep is 0.66 m while the sim's stride grows to 6 m; the foot's slide over the ground
+  at 32 m/s goes from 2.7 times its sweep to 1.4 (test `nostrich_foot_slide_is_held_down_at_speed`).
+- The turbo and drift wheel effects of a Nostrich take their ghost legs and foot arcs from its own thigh,
+  leg-bend and toe bones at earlier moments of the run clip (`nostrich::turbo_fx`); the disc, ring and
+  streaks are shared with the procedural bird (`turbo_fx_with`).
+- Flames, shells and laser glows follow the Nostrich; the public
+  `head_transform`, `eye_positions`, `foot_positions`, `first_person_eye` stay the procedural bird's
+  (`nostrich_head` gives the drawn head and eyes). Pass it the `FrameScene::time` the bird is drawn at: the Idle
+  clip bobs the head, so the beams and the mirror camera only start at the drawn eyes with the same time. Ask
+  `Renderer::draws_nostrich` whether to use it, rather than working out the tier again: the renderer's answer
+  covers the lowest tier, first person (`hide_head`) and a bird that failed to load. A scene is built before
+  `render`, so the tier it answers with is the last frame's.
+
+`character` itself (`CharacterAsset`, `CharacterRenderer`, `CharView`) knows nothing of races and can draw
+into any pass with matching colour and depth formats, or standalone (`examples/charview.rs`).
+
 Free functions and constants:
 
 ```rust
@@ -76,11 +120,11 @@ capture::{Offscreen, SHOT_FORMAT}     // headless target + RGBA read-back (write
 `FrameScene` (Default = empty scene, fog_scale 1):
 `camera: Camera { eye, target, up, fov_y (rad), near, far }`, `time`, `ostriches: Vec<OstrichPose>`, `coins: Vec<CoinInst { pos, spin, visible }>`, `targets: Vec<TargetInst { pos, alive, hit_flash }>`, `projectiles: Vec<Projectile { kind: Egg|HunterEgg, pos, yaw }>`, `hazards: Vec<Hazard { pos }>` (cactus, pos = base), `beams: Vec<Beam { from, to, width, color, intensity }>`, `shields: Vec<Shield { pos, radius, alpha, aura }>`, `emitters: Vec<Emitter>`, `bursts: Vec<Burst>`, `mirror: Option<MirrorView>`, `shake: Vec3`, `fog_scale: f32`.
 
-`OstrichPose { pos (ground point under the body), yaw, visual_yaw (body offset relative to yaw = drift angle), lean (roll, + = right), pitch (+ = nose down), gait_phase (1.0 = two steps), speed, airborne, tuck 0..1, bash -1..1 (+ = right), look_back 0..1, laser_on, spin, trick_flip 0..1, scale, wheel 0..1, drift_tier 0..3, trumping, body, neck, legs, beak, accent, accessory, hide_head }`.
+`OstrichPose { pos (ground point under the body), yaw, visual_yaw (body offset relative to yaw = drift angle), lean (roll, + = right), pitch (+ = nose down), gait_phase (1.0 = two steps), speed, airborne, tuck 0..1, bash -1..1 (+ = right), look_back 0..1, laser_on, spin, trick_flip 0..1, scale, wheel 0..1, drift_tier 0..3, trumping, body, neck, legs, beak, accent, accessory, hide_head, rich_rider, kit }`.
 
 `wheel` forces the Sonic leg wheel at any speed (the speed-driven wheel above ~36 m/s is unchanged; the larger of the two wins). Set it from the presenter: ease towards 1 while drifting (about 0.12 s in, 0.25 s out) and hold 1 while trumping. The wheel turns at 5 rev/s or more at any speed (a whole number of turns per `gait_phase` cycle, so keep feeding the sim's gait phase), and the effects are louder than for plain speed: five ghost legs, a denser ring, a bright disc. `drift_tier` (same 0..3 as the emitter) tints the ring, disc glints and streaks blue, orange or purple; tier 0 keeps the leg colour. `trumping` (Laser Trump) forces a full wheel, pitches the body forward, and draws a flickering green-white laser beam 8 m long straight back from the tail along `yaw`, with a glare at the source; the particle system also streams green gas puffs and bright motes from the tail (no emitter needed).
 `Accessory::{None, Scarf, Goggles, Crown, StarHeadband, VikingHelmet, Mohawk, ChainShades, Cap}`.
-`hide_head` hides skull, eyes and head accessories (first person); the beak stays.
+`hide_head` hides skull, eyes and head accessories (first person); the beak stays. `rich_rider` asks for the loaded rich rider and `kit` dresses the Nostrich (feature `characters`).
 
 `Emitter { racer (index into ostriches), dust 0..1+, dust_color, drift_tier 0..3 (1 blue, 2 orange, 3 purple), drifting, wheel 0..1, offroad, boost, burning }`. `wheel` (same value as `OstrichPose::wheel`) adds a big dust plume from the wheel, about twice the plain drifting dust again with larger puffs, thrown back and out of the turn (the side opposite `OstrichPose::lean`, random when upright); it needs `dust` > 0, so none in the air.
 `Burst { kind: TargetShatter|CoinSparkle|HitPuff|LandingDust|Lightning, pos, count }`.
@@ -189,7 +233,28 @@ Everything below is render-side: the sim, race-core and the netcode never see it
   glowing edge lines at night; curbs on every corner (curvature above 0.006); boost pads get a pulsing halo (an additive glow
   sprite); ramps carry yellow chevrons (the pad pipeline with a negative `size.x`).
 - Dev: `RUST_LOG=race_render=debug` prints `RenderStats` per frame; `world baked` logs the static and decor triangles.
-  Shots: `--shot stage_trk_<track>` (HUD-free; `STAMPEDE_VIEW=chase|grid|over|side|mill`, `mill` shows the Paddock windmill; `STAMPEDE_MIRROR=1` for the mirror pass).
+  Shots: `--shot stage_trk_<track>` (HUD-free; `STAMPEDE_VIEW=chase|grid|gridside|rider|riderside|riderfront|over|side|mill`, `mill` shows the Paddock windmill, `gridside` and `rider` frame the player's ostrich side on and its rider close up (`riderside`, `riderfront`: closer, side on and from the front); `STAMPEDE_MIRROR=1` for the mirror pass).
 
 Budgets (busiest view, 8 racers): 36-49 draws and 75-158k triangles on the 8T; with the mirror up (desktop shots) 71-85 draws
 and 146-256k triangles. The decor (all of it, a whole lap) bakes to about 25k triangles per track.
+
+## Known limits (the Nostrich and rich riders)
+
+Follow-ups left open on purpose; none changes the frames or the game rules.
+
+- **Fallback tiers still pay for the bird.** On the lowest (Battery) tier the Nostrich is not drawn, but each
+  renderer has already decoded both GLBs and uploaded their textures, plus a 1024 x 256 RGBA32F joint texture
+  (4 MiB) sized for 256 instances where Stampede needs about 24 (`CharacterRenderer::with_capacity` would
+  shrink it). Loading could wait until the tier rises. The wardrobe's Kit tab has no gate either: it shows with
+  `STAMPEDE_RICH_BIRD=off`, without the feature and on the lowest tier, where the procedural bird ignores `Kit`
+  (and a free pick in the slot of a worn paid accessory takes that accessory off with nothing to replace it).
+- **Kit and character choice over the network.** Opponents get `Kit::varied` and the attire byte; their chosen kit
+  and any rich character are not sent. Only the local player's look is real.
+- **No level of detail.** Every Nostrich is drawn at full detail, however far away.
+- **No texture compression.** The Nostrich's and a rider's base colour are RGBA8 with mips.
+- **No contact shadows.** The blob shadow under the bird is the old one; the Nostrich casts none of its own.
+- **The foot still slides at top speed.** Thighs swing up to twice as far with speed, which holds the planted foot
+  to about 1.4 times its sweep at 32 m/s (it was 2.7); it does not stop. The stride comes from the simulation.
+- **The first-person own bird is still procedural.** `hide_head` keeps the procedural bird (and the built-in
+  jockeys) so the view from the skull is unchanged.
+

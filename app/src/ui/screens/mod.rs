@@ -268,6 +268,8 @@ pub const SCREENS: &[(&str, fn() -> Box<dyn Screen>)] = &[
     ("achievements_sample", || Box::new(crate::ui::progress_ui::AchievementsScreen::sample())),
     ("garage", || Box::new(garage::GarageScreen::new())),
     ("wardrobe", || Box::new(wardrobe::WardrobeScreen::new())),
+    ("wardrobe_kit_sample", || Box::new(wardrobe::WardrobeScreen::kit_sample())),
+    ("wardrobe_kit_locked_sample", || Box::new(wardrobe::WardrobeScreen::kit_locked_sample())),
     ("garage_sample", || Box::new(garage::GarageScreen::sample(4))),
     ("garage_locked_sample", || Box::new(garage::GarageScreen::locked_sample())),
     ("garage_buy_confirm_sample", || Box::new(garage::GarageScreen::buy_confirm_sample())),

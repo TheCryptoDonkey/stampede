@@ -20,3 +20,6 @@ release-key.hex
 
 # Proton VPN credentials for deploy/keep (Route 2).
 deploy/keep/proton.env
+
+# Third-party characters and their derivatives (rich riders): local only, never in git.
+/assets-local/

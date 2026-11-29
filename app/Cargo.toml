@@ -15,6 +15,14 @@ path = "src/lib.rs"
 name = "stampede"
 path = "src/main.rs"
 
+[features]
+# Rich riders: a rigged glTF character seated on the player's ostrich
+# (race-render's `characters`; see src/game/rich.rs). On by default; it only does
+# anything when a listed character file is present. tools/build-apk.sh always builds
+# it; it packs the community character only with an explicit CHARACTERS=1.
+default = ["characters"]
+characters = ["race-render/characters", "dep:sha2"]
+
 # Versions and features are identical to Twang Thang's on purpose: both
 # workspaces share CARGO_TARGET_DIR=~/.cache/twangthang-target, and equal
 # feature sets let the compiled wgpu/winit/egui artifacts be reused.
@@ -53,6 +61,8 @@ log = "0.4"
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Checks a character file against assets/characters.toml (feature `characters`).
+sha2 = { version = "0.10", optional = true }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 # Screenshots stage an offer with the kit's `testing` methods (`demo_offer` swaps the pinned release

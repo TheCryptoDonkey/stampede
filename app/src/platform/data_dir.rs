@@ -119,6 +119,13 @@ pub struct Progress {
 }
 
 impl Progress {
+    /// The ostrich accessory (1 scarf, 2 crown, 3 goggles; 0 none) `character` wears: the
+    /// equipped one, only if it is bought.
+    pub fn worn_accessory(&self, character: u8) -> u8 {
+        let e = self.attire_equipped[(character as usize).min(OSTRICHES - 1)][0];
+        if e != 0 && e <= 3 && self.attire_owned[0] & (1 << e) != 0 { e } else { 0 }
+    }
+
     /// Clamp loaded values into range (a hand-edited file must not break the wallet).
     pub fn sanitize(&mut self) {
         /// Far beyond anything earnable; keeps sums from overflowing.
@@ -146,6 +153,79 @@ impl Progress {
         self.cups_won &= 0b11;
         self.achievements &= (1 << 20) - 1;
     }
+}
+
+/// What the player's Nostrich wears: the indices of `race_render::Kit` (which has no
+/// serde of its own), stored in `profile.json`. Only free pieces are kept here; the
+/// pieces the game sells (scarf, crown, goggles) live in the bought attire
+/// (`progress.attire_owned`, `attire_equipped`) and are never saved in the kit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KitChoice {
+    pub head: u8,
+    pub eyes: u8,
+    pub neck: u8,
+    pub cloth: u8,
+    pub colour: u8,
+}
+
+impl Default for KitChoice {
+    fn default() -> Self {
+        KitChoice::from(race_render::Kit::default())
+    }
+}
+
+impl From<race_render::Kit> for KitChoice {
+    fn from(k: race_render::Kit) -> Self {
+        KitChoice { head: k.head, eyes: k.eyes, neck: k.neck, cloth: k.cloth, colour: k.colour }
+    }
+}
+
+impl From<KitChoice> for race_render::Kit {
+    fn from(k: KitChoice) -> Self {
+        race_render::Kit { head: k.head, eyes: k.eyes, neck: k.neck, cloth: k.cloth, colour: k.colour }
+    }
+}
+
+impl KitChoice {
+    /// Pull every slot into its table (a hand-edited file may hold anything) and take off
+    /// any piece the game sells: those come only from owned attire.
+    pub fn sanitize(&mut self) {
+        self.head = self.head.min(race_render::KIT_HEADS.len() as u8 - 1);
+        self.eyes = self.eyes.min(race_render::KIT_EYES.len() as u8 - 1);
+        self.neck = self.neck.min(race_render::KIT_NECKS.len() as u8 - 1);
+        self.cloth = self.cloth.min(race_render::KIT_CLOTHS.len() as u8 - 1);
+        self.colour = self.colour.min(race_render::KIT_COLOURS.len() as u8 - 1);
+        *self = race_render::Kit::from(*self).without_paid().into();
+    }
+}
+
+/// The saved profile's ostrich, worn accessory and kit, packed (character, accessory, head, eyes, neck, cloth, colour). The
+/// garage and podium stage draw the player without being handed the profile; `load` and `save`
+/// keep this current.
+static PLAYER_LOOK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn publish_look(p: &Profile) {
+    let k = p.kit;
+    let n = [p.character, p.progress.worn_accessory(p.character), k.head, k.eyes, k.neck, k.cloth, k.colour].iter().fold(1u64, |n, &b| n << 8 | b as u64);
+    PLAYER_LOOK.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The ostrich of the profile last loaded or saved (0 before either).
+pub fn local_character() -> u8 {
+    let n = PLAYER_LOOK.load(std::sync::atomic::Ordering::Relaxed);
+    if n == 0 { 0 } else { (n >> 48) as u8 }
+}
+
+/// The kit of the profile last loaded or saved, with the accessory its ostrich wears put on
+/// (the free default before either).
+pub fn player_kit() -> race_render::Kit {
+    let n = PLAYER_LOOK.load(std::sync::atomic::Ordering::Relaxed);
+    if n == 0 {
+        return race_render::Kit::default();
+    }
+    let b = |i: u32| (n >> (8 * i)) as u8;
+    race_render::Kit::from(KitChoice { head: b(4), eyes: b(3), neck: b(2), cloth: b(1), colour: b(0) }).with_attire(b(5))
 }
 
 /// The player's name and settings. Stored as `profile.json`; every field has a
@@ -207,6 +287,8 @@ pub struct Profile {
     pub progress: Progress,
     /// Nostr relays for room codes and update checks, in priority order (Settings, RELAYS).
     pub relays: Vec<String>,
+    /// What the player's Nostrich wears: one kit for every character, free to change.
+    pub kit: KitChoice,
 }
 
 impl Default for Profile {
@@ -239,6 +321,7 @@ impl Default for Profile {
             name_seed: 0,
             progress: Progress::default(),
             relays: default_relays(),
+            kit: KitChoice::default(),
         }
     }
 }
@@ -366,6 +449,12 @@ fn random_seed() -> u32 {
 }
 
 impl Profile {
+    /// Make this profile the one the garage and podium stage draw (a screenshot hook;
+    /// `load` and `save` do it otherwise).
+    pub fn publish_look(&self) {
+        publish_look(self);
+    }
+
     /// Load `profile.json` from `dir`; defaults if it is missing or unreadable
     /// (a corrupt file is kept as `profile.json.bad`).
     pub fn load(dir: &Path) -> Profile {
@@ -374,6 +463,7 @@ impl Profile {
         match serde_json::from_str::<Profile>(&text) {
             Ok(mut p) => {
                 p.sanitize();
+                publish_look(&p);
                 p.with_default_name()
             }
             Err(e) => {
@@ -408,6 +498,7 @@ impl Profile {
 
     /// Write `profile.json` (to a temp file first, then renamed over it).
     pub fn save(&self, dir: &Path) {
+        publish_look(self);
         if let Err(e) = self.try_save(dir) {
             log::warn!("profile: could not save: {e}");
         }
@@ -452,6 +543,7 @@ impl Profile {
             }
         }
         self.progress.sanitize();
+        self.kit.sanitize();
         self.relays = clean_relays(std::mem::take(&mut self.relays));
     }
 }
@@ -583,6 +675,29 @@ mod tests {
         assert_eq!(p.lesson_stars, [3, 2, 0, 3, 1, 3]);
         assert_eq!(p.best_times.len(), 1);
         assert!(p.best_laps.is_empty());
+    }
+
+    #[test]
+    fn an_old_profile_wears_the_default_kit_and_a_changed_kit_round_trips() {
+        let default = race_render::Kit::default();
+        let old: Profile = serde_json::from_str(r#"{"name":"Ada"}"#).unwrap();
+        assert_eq!(race_render::Kit::from(old.kit), default);
+        // A partly written kit keeps the defaults for the rest.
+        let part: Profile = serde_json::from_str(r#"{"kit":{"head":2}}"#).unwrap();
+        assert_eq!(race_render::Kit::from(part.kit), race_render::Kit { head: 2, ..default });
+        let dir = std::env::temp_dir().join(format!("stampede-profile-kit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = Profile::load(&dir);
+        p.kit = KitChoice { head: 4, eyes: 2, neck: 3, cloth: 3, colour: 7 };
+        assert_eq!(race_render::Kit::from(p.kit).without_paid(), race_render::Kit::from(p.kit), "no paid piece in a default or saved free kit");
+        assert_eq!(race_render::Kit::default().without_paid(), default);
+        p.save(&dir);
+        assert_eq!(Profile::load(&dir).kit, p.kit);
+        // Out-of-range slots come back inside their tables.
+        std::fs::write(dir.join(FILE), r#"{"kit":{"head":200,"eyes":9,"neck":4,"cloth":255,"colour":8}}"#).unwrap();
+        let k = Profile::load(&dir).kit;
+        assert_eq!(k, KitChoice { head: 4, eyes: 2, neck: 3, cloth: 3, colour: 7 });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

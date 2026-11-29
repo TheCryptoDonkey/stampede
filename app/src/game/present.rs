@@ -124,6 +124,21 @@ pub fn apply_variant(pose: &mut OstrichPose, character: u8, variant: u8) {
     }
 }
 
+/// The kit another racer wears (a bot, an online opponent: kit choices are not sent over the
+/// network). Varied by seat and character, then the ostrich attire the racer already carries
+/// (`ostrich_attire`: 1 scarf, 2 crown, 3 goggles) forces that piece. The same inputs always
+/// give the same kit. The local player wears the profile kit instead.
+pub fn racer_kit(seat: usize, character: u8, ostrich_attire: u8) -> rr::Kit {
+    let mut kit = rr::Kit::varied(seat as u32 * 8 + character as u32);
+    match ostrich_attire {
+        1 => kit.neck = 1,  // Scarf
+        2 => kit.head = 3,  // Crown
+        3 => kit.eyes = 1,  // Goggles
+        _ => {}
+    }
+    kit
+}
+
 /// True while a racer is out of sight (fell, waiting to respawn).
 pub fn hidden(r: &Racer) -> bool {
     r.respawn_t > 0.0
@@ -192,6 +207,7 @@ impl Presenter {
             apply_variant(&mut pose, r.character, r.attire[0]);
             pose.rider = r.character.wrapping_add(r.idx);
             pose.attire = [r.attire[1], r.attire[2]];
+            pose.kit = racer_kit(i, r.character, r.attire[1]);
             pose.laptop = r.effects.laptop > 0.0;
             pose.cake = r.effects.cake_eat > 0.0;
             pose.shells = r.effects.splat > 0.0;
@@ -353,7 +369,7 @@ impl Presenter {
                 boost: r.boost_t > 0.0,
                 burning: r.effects.burn > 0.0,
             });
-            let eyes = rr::eye_positions(&pose);
+            let eyes = super::rich::eye_positions(&pose, t);
             let mid = (eyes[0] + eyes[1]) * 0.5;
             if r.mega_t > 0.0 {
                 let dir = forward(r.yaw);
@@ -471,6 +487,7 @@ impl Presenter {
                     if near(pos, 180.0) {
                         let mut npc = character_pose(3);
                         npc.jockey = false;
+                        npc.kit = rr::Kit::BARE;
                         npc.pos = pos;
                         npc.yaw = core::math::yaw_of(sample.right);
                         npc.speed = (sample.width + 4.0) / 1.6;
@@ -622,6 +639,35 @@ mod tests {
         assert!(mid_seen, "still in the air after a third of a second");
         assert_eq!(flying, 0, "all landed within about a second (1.2 s later)");
         assert!(sparkles > 0, "a sparkle where they arrive");
+    }
+
+    #[test]
+    fn another_racers_kit_is_fixed_by_seat_and_character_and_forced_by_attire() {
+        for seat in 0..8 {
+            for character in 0..8u8 {
+                assert_eq!(racer_kit(seat, character, 0), racer_kit(seat, character, 0));
+                assert_eq!(racer_kit(seat, character, 0), rr::Kit::varied(seat as u32 * 8 + character as u32));
+                assert_eq!(racer_kit(seat, character, 1).neck, 1, "scarf");
+                assert_eq!(racer_kit(seat, character, 2).head, 3, "crown");
+                assert_eq!(racer_kit(seat, character, 3).eyes, 1, "goggles");
+                // Only the forced piece changes.
+                let (base, crown) = (racer_kit(seat, character, 0), racer_kit(seat, character, 2));
+                assert_eq!(rr::Kit { head: base.head, ..crown }, base);
+            }
+        }
+        // Never a paid piece the protocol's attire does not name: the piece it sells, or none.
+        for seat in 0..8 {
+            for character in 0..8u8 {
+                for attire in 0..=3u8 {
+                    let k = racer_kit(seat, character, attire);
+                    let paid = [rr::paid_attire(0, k.head), rr::paid_attire(1, k.eyes), rr::paid_attire(2, k.neck)];
+                    let want = [if attire == 2 { 2 } else { 0 }, if attire == 3 { 3 } else { 0 }, if attire == 1 { 1 } else { 0 }];
+                    assert_eq!(paid, want, "seat {seat} character {character} attire {attire}");
+                }
+            }
+        }
+        let looks: std::collections::HashSet<_> = (0..8).map(|s| racer_kit(s, 3, 0)).collect();
+        assert!(looks.len() > 4, "the seats do not all dress alike");
     }
 
     #[test]

@@ -870,7 +870,11 @@ impl RaceScreen {
             self.cam_view
         };
         let fp = view == CameraView::FirstPerson;
-        let poses = self.pres.poses(&v, dt, fp.then_some(watch));
+        let mut poses = self.pres.poses(&v, dt, fp.then_some(watch));
+        super::rich::flag(&mut poses, self.seat);
+        if let Some(me) = poses.get_mut(self.seat) {
+            me.kit = crate::ui::progress::player_kit(ctx.profile, v.racers[self.seat].character);
+        }
         let r = &v.racers[self.seat];
         let rw = &v.racers[watch];
         let mut lp = poses[watch];
@@ -904,7 +908,7 @@ impl RaceScreen {
         let roll = (ctx.profile.steer_mode == crate::platform::data_dir::SteerMode::Tilt).then(|| ctx.tilt.roll()).flatten();
         let cam = camera::with_roll(base_cam, roll);
         let shake = self.rig.shake_vec(self.pres.time);
-        let mirror = (lp_me.look_back > 0.003 && watch == self.seat).then(|| MirrorView { camera: camera::with_roll(camera::mirror_camera(&lp_me), roll), rect_px: [0.0; 4], scale: lp_me.look_back });
+        let mirror = (lp_me.look_back > 0.003 && watch == self.seat).then(|| MirrorView { camera: camera::with_roll(camera::mirror_camera(&lp_me, self.pres.time), roll), rect_px: [0.0; 4], scale: lp_me.look_back });
         let mut scene = self.pres.scene(&v, watch, poses, &events, cam, shake, mirror, 1.0);
         battle_fx::scene_bursts(&events, &v, &mut scene);
         if let Some(drill) = self.src.drill() {

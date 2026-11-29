@@ -21,6 +21,13 @@
 #                                        # manifest, so `adb shell debuggerd -b <pid>`
 #                                        # shows symbolised native stacks. Never ship.
 #   STAMPEDE_QUIET=1 DIAG=1 tools/build-apk.sh  # silent device checks; keeps saved audio settings
+#   CHARACTERS=1 tools/build-apk.sh      # pack the community character: assets-local/characters/rider.glb
+#                                        # (git-ignored, third-party) goes in as assets/characters/. Only
+#                                        # with this explicit opt-in: the default and CHARACTERS=0 pack
+#                                        # nothing. The file must be listed (processed SHA-256) in
+#                                        # assets/characters.toml with a `permission` line, or the build
+#                                        # refuses. The `characters` cargo feature is always on: the
+#                                        # Nostrich is our own art and ships in every build.
 #
 # Outputs (outside the repo):
 #   ${OUT:-~/.cache/stampede-android/out}/stampede_<version>_<abi>.apk
@@ -67,6 +74,7 @@ RELEASE_KEYSTORE="$HOME/.stampede-release/stampede.keystore"
 if [ -z "${KEYSTORE:-}" ] && [ -f "$RELEASE_KEYSTORE" ]; then KEYSTORE="$RELEASE_KEYSTORE"; fi
 KEYSTORE="${KEYSTORE:-$CACHE/debug.keystore}"
 DIAG="${DIAG:-0}"
+CHARACTERS="${CHARACTERS:-0}"
 MIN_SDK="$(sed -n 's/.*minSdkVersion="\([0-9]*\)".*/\1/p' "$ANDROID_DIR/AndroidManifest.xml" | head -1)"
 
 for tool in aapt2 zipalign apksigner; do
@@ -95,7 +103,42 @@ if [ -n "${FREE_KB:-}" ] && [ "$FREE_KB" -lt 2097152 ]; then
     echo "WARNING: only $((FREE_KB / 1024)) MB free on the build disk (< 2 GB); the build may fail. Free space first." >&2
 fi
 
-echo "ABI=$ABI PROFILE=$PROFILE JOBS=$JOBS minSdk=$MIN_SDK DIAG=$DIAG"
+echo "ABI=$ABI PROFILE=$PROFILE JOBS=$JOBS minSdk=$MIN_SDK DIAG=$DIAG CHARACTERS=$CHARACTERS"
+# The rich rider's character (community work, never in git) is packed only on an explicit
+# CHARACTERS=1, and only when listed in the manifest with the permission recorded.
+CHAR_GLB="$REPO/assets-local/characters/rider.glb"
+PACK_CHARACTER=0
+case "$CHARACTERS" in
+    1) ;;
+    0) echo "    CHARACTERS=0 (default): no community character is packed" ;;
+    *) echo "ERROR: CHARACTERS must be 0 or 1" >&2; exit 1 ;;
+esac
+if [ "$CHARACTERS" = "1" ]; then
+    if [ ! -f "$CHAR_GLB" ]; then
+        echo "ERROR: CHARACTERS=1 but $CHAR_GLB does not exist." >&2
+        exit 1
+    fi
+    CHAR_SHA="$(sha256sum "$CHAR_GLB" | cut -d' ' -f1)"
+    # The manifest entry holding this hash: its permission line must be present and not empty.
+    CHAR_PERMISSION="$(awk -v sha="$CHAR_SHA" '
+        function flush() { if (hit) { print perm } hit = 0; perm = "" }
+        /^\[\[character\]\]/ { flush(); next }
+        /^processed_sha256[ ]*=/ { if (index($0, "\"" sha "\"")) hit = 1 }
+        /^permission[ ]*=/ { perm = $0; sub(/^permission[ ]*=[ ]*"/, "", perm); sub(/"[ ]*$/, "", perm) }
+        END { flush() }' "$REPO/assets/characters.toml")"
+    if ! grep -q "^processed_sha256 = \"$CHAR_SHA\"" "$REPO/assets/characters.toml"; then
+        echo "ERROR: $CHAR_GLB (sha256 $CHAR_SHA) is not listed as processed_sha256 in assets/characters.toml." >&2
+        echo "       List it with its credit and permission, or build without CHARACTERS=1." >&2
+        exit 1
+    fi
+    if [ -z "${CHAR_PERMISSION//[[:space:]]/}" ]; then
+        echo "ERROR: the assets/characters.toml entry for $CHAR_SHA has no permission line (or it is empty)." >&2
+        echo "       Record who allowed it, and when, or build without CHARACTERS=1." >&2
+        exit 1
+    fi
+    PACK_CHARACTER=1
+    echo "    CHARACTERS=1: packing the community character. Permission: $CHAR_PERMISSION"
+fi
 DEBUG_MODE=""
 export STAMPEDE_DIAG="$DIAG"
 # Keep one Cargo cache for quiet checks and shipping builds. Strip the copied
@@ -192,6 +235,15 @@ mapfile -t CLASS_FILES < <(find "$STAGE/classes" -name '*.class' | sort)
 echo ">>> [4/6] adding lib/$ABI/$LIB and classes.dex"
 ( cd "$STAGE" && zip -q -r "$OUT/unaligned.apk" lib )
 zip -q -j "$OUT/unaligned.apk" "$STAGE/dex/classes.dex"
+# The rich rider's character, stored uncompressed (checked against the manifest before the build).
+if [ "$PACK_CHARACTER" = "1" ]; then
+    mkdir -p "$STAGE/apk/assets/characters"
+    cp "$CHAR_GLB" "$STAGE/apk/assets/characters/rider.glb"
+    ( cd "$STAGE/apk" && zip -q -0 -r "$OUT/unaligned.apk" assets )
+    echo "    packed assets/characters/ ($(du -ch "$STAGE"/apk/assets/characters/* | tail -1 | cut -f1))"
+else
+    echo "    no community character packed (CHARACTERS=1 packs it): the built-in jockeys ride"
+fi
 
 # ── 5. Align (16 KB pages for Android 15+ devices) ──────────────────────────
 echo ">>> [5/6] zipalign"

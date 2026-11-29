@@ -360,7 +360,7 @@ pub fn icons_dev() -> Box<dyn Screen> {
 
 // ---------------------------------------------------------------- track views ----
 
-/// A HUD-free look at a track for visual checks: `--shot stage_trk_<track>` with `STAMPEDE_VIEW=chase|grid|over|side|mill`
+/// A HUD-free look at a track for visual checks: `--shot stage_trk_<track>` with `STAMPEDE_VIEW=chase|grid|gridside|rider|riderside|riderfront|lead|pack|over|side|mill`
 /// (chase by default) and `--t` seconds of race (the grid view wants about 1.5, so the start lights are mid-count).
 /// A bot drives the player; it logs the renderer's draw calls and triangles for the frame.
 pub struct TrackView {
@@ -397,9 +397,50 @@ impl Screen for TrackView {
         let events = self.race.drain_events();
         let v = self.race.view();
         let mut poses = self.pres.poses(&v, dt, None);
+        super::rich::flag(&mut poses, 0);
         let mirror_on = crate::dev::var_set("STAMPEDE_MIRROR");
         if mirror_on {
             poses[0].look_back = 1.0;
+        }
+        // Dev: `STAMPEDE_POSE=lookback|jump|jumpfast|run|sprint|turbo|drift` puts the player's ostrich in that moment.
+        match crate::dev::var("STAMPEDE_POSE").as_deref() {
+            Some("lookback") => poses[0].look_back = 1.0,
+            Some("jump") => {
+                poses[0].airborne = true;
+                poses[0].tuck = 1.0;
+                poses[0].pos.y += 0.9;
+            }
+            Some("run") => {
+                poses[0].speed = 24.0;
+                poses[0].gait_phase = 0.3;
+            }
+            Some("sprint") => {
+                poses[0].speed = 40.0;
+                poses[0].gait_phase = 0.3;
+            }
+            // A tucked jump at speed (the legs fold up under the body).
+            Some("jumpfast") => {
+                poses[0].airborne = true;
+                poses[0].tuck = 1.0;
+                poses[0].pos.y += 0.9;
+                poses[0].speed = 32.0;
+                poses[0].gait_phase = 0.3;
+            }
+            // Turbo at full: the leg wheel at a speed that forms it by itself.
+            Some("turbo") => {
+                poses[0].speed = 44.0;
+                poses[0].gait_phase = 0.3;
+            }
+            // A drift: the forced wheel (blue-orange tier 2), the body slewed out.
+            Some("drift") => {
+                poses[0].speed = 26.0;
+                poses[0].gait_phase = 0.3;
+                poses[0].wheel = 1.0;
+                poses[0].drift_tier = 2;
+                poses[0].visual_yaw = 0.35;
+                poses[0].lean = 0.18;
+            }
+            _ => {}
         }
         let tr = v.track.clone();
         let first = (0..poses.len()).min_by_key(|&i| v.racers[i].place).unwrap_or(0);
@@ -408,6 +449,43 @@ impl Screen for TrackView {
             "grid" => {
                 let f = forward(me.yaw);
                 (me.pos - f * 6.5 + Vec3::Y * 2.7, me.pos + f * 24.0 + Vec3::Y * 3.2, 66.0, 1.0, 0)
+            }
+            // The player's ostrich and rider side on, on the grid or wherever it is.
+            "gridside" => {
+                let f = forward(me.yaw);
+                let r = Vec3::new(f.z, 0.0, -f.x);
+                (me.pos + r * 6.0 + f * 0.6 + Vec3::Y * 1.9, me.pos + Vec3::Y * 1.45, 50.0, 1.0, 0)
+            }
+            // A close-up of the player's rider from the front quarter.
+            "rider" => {
+                let f = forward(me.yaw);
+                let r = Vec3::new(f.z, 0.0, -f.x);
+                (me.pos + r * 2.1 + f * 1.5 + Vec3::Y * 2.5, me.pos + Vec3::Y * 1.85, 50.0, 1.0, 0)
+            }
+            // The player's rider close up, side on and from the front.
+            "riderside" => {
+                let f = forward(me.yaw);
+                let r = Vec3::new(f.z, 0.0, -f.x);
+                (me.pos + r * 3.4 + f * 0.5 + Vec3::Y * 2.2, me.pos + f * 0.5 + Vec3::Y * 1.75, 45.0, 1.0, 0)
+            }
+            "riderfront" => {
+                let f = forward(me.yaw);
+                let r = Vec3::new(f.z, 0.0, -f.x);
+                (me.pos + f * 3.6 + r * 0.4 + Vec3::Y * 2.3, me.pos + Vec3::Y * 1.8, 45.0, 1.0, 0)
+            }
+            // The whole field from behind and above, centred on the pack.
+            "pack" => {
+                let n = poses.len().max(1) as f32;
+                let c = poses.iter().fold(Vec3::ZERO, |a, p| a + p.pos) / n;
+                let f = forward(me.yaw);
+                let r = Vec3::new(f.z, 0.0, -f.x);
+                (c - f * 13.0 + r * 4.0 + Vec3::Y * 6.5, c + f * 2.0 + Vec3::Y * 1.2, 55.0, 1.0, 0)
+            }
+            // Chasing the leader, wherever it is on the course (mid-race with a later `--t`).
+            "lead" => {
+                let p = poses[first];
+                let f = forward(p.yaw);
+                (p.pos - f * 5.0 + Vec3::Y * 2.1, p.pos + f * 2.5 + Vec3::Y * 1.9, 72.0, 1.0, usize::MAX)
             }
             "over" => {
                 let p = poses[first];
@@ -432,7 +510,7 @@ impl Screen for TrackView {
             }
         };
         let cam = race_render::Camera { eye, target, up: Vec3::Y, fov_y: fov.to_radians(), near: 0.3, far: 700.0 };
-        let mirror = mirror_on.then(|| race_render::MirrorView { camera: super::camera::mirror_camera(&poses[0]), rect_px: [880.0, 20.0, 640.0, 270.0], scale: 1.0 });
+        let mirror = mirror_on.then(|| race_render::MirrorView { camera: super::camera::mirror_camera(&poses[0], self.pres.time), rect_px: [880.0, 20.0, 640.0, 270.0], scale: 1.0 });
         let scene = self.pres.scene(&v, local, poses, &events, cam, Vec3::ZERO, mirror, fog);
         if stage::needs_history() {
             stage::push_history(&scene);

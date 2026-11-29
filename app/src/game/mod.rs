@@ -21,6 +21,7 @@ pub mod present;
 mod playful_hud;
 pub mod race;
 pub mod recording;
+pub mod rich;
 pub mod shots;
 pub mod shots_training;
 pub mod shots_playful;

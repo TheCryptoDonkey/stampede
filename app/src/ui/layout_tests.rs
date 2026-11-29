@@ -389,3 +389,68 @@ fn main_menu_exit_saves_progress_and_uses_the_platform_exit_from_above_home() {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+#[test]
+fn the_wardrobe_kit_tab_fits_and_its_taps_change_and_save_the_kit() {
+    use crate::platform::TouchPhase;
+    use crate::ui::widgets::BUTTON_RECTS;
+    for (size, ppp) in [((2400u32, 1080u32), 3.0f32), ((2400, 1080), 2.625), ((1080, 2400), 2.625)] {
+        let mut e = engine_for("wardrobe", Profile::default());
+        let dir = std::env::temp_dir().join(format!("stampede-kit-tab-{}-{}", std::process::id(), size.0 + size.1));
+        e.svc.data_dir = dir.clone();
+        BUTTON_RECTS.with(|r| *r.borrow_mut() = Some(Vec::new()));
+        let step = |e: &mut Engine, n: usize| {
+            let mut out = None;
+            for _ in 0..n {
+                BUTTON_RECTS.with(|r| r.borrow_mut().as_mut().unwrap().clear());
+                out = Some(e.frame(1.0 / 60.0, size, ppp, egui::RawInput::default()));
+            }
+            out.unwrap()
+        };
+        let tap_button = |e: &mut Engine, salt: &str| {
+            let at = BUTTON_RECTS.with(|r| r.borrow().as_ref().unwrap().iter().rev().find(|b| b.0 == salt).map(|b| b.1.center()));
+            let at = at.unwrap_or_else(|| panic!("no button {salt}"));
+            let px = (at.x as f64 * ppp as f64, at.y as f64 * ppp as f64);
+            e.touch_event(7, TouchPhase::Started, px);
+            step(e, 2);
+            e.touch_event(7, TouchPhase::Ended, px);
+            step(e, 2);
+        };
+        step(&mut e, 60);
+        let start = e.svc.profile.kit;
+        tap_button(&mut e, "wardrobe-tab-1");
+        // The goggles (sold) on show locked: the buy button must fit too.
+        tap_button(&mut e, "wardrobe-kit-1-next");
+        let out = step(&mut e, 30);
+        let safe = out.viewport.safe;
+        let mut rects = Vec::new();
+        for cs in &out.egui.shapes { text_rects(&cs.shape, &mut rects); }
+        assert!(!rects.is_empty());
+        for r in &rects {
+            assert!(safe.expand(6.0).contains_rect(*r), "{size:?} @ {ppp}: text {r:?} outside safe {safe:?}");
+        }
+        BUTTON_RECTS.with(|r| for (id, rect, _) in r.borrow().as_ref().unwrap() {
+            assert!(safe.expand(1.0).contains_rect(*rect), "{size:?} @ {ppp}: button {id} {rect:?} outside safe {safe:?}");
+        });
+        // Eyes and neck: the next piece (goggles, scarf) is sold. Locked, it offers a buy tap and
+        // changes nothing; with no banked Bitcoin the tap buys nothing.
+        for slot in [1, 2] {
+            if slot == 2 { tap_button(&mut e, &format!("wardrobe-kit-{slot}-next")); }
+            step(&mut e, 2);
+            assert_eq!(e.svc.profile.kit, start, "a locked piece changes nothing");
+            tap_button(&mut e, &format!("wardrobe-kit-{slot}-buy"));
+            assert_eq!(e.svc.profile.progress.attire_owned, [0, 0], "no Bitcoin, no purchase");
+        }
+        // Head, eyes, neck, saddle: next (past the locked piece for eyes and neck); colour: a swatch. All free.
+        for slot in 0..4 { tap_button(&mut e, &format!("wardrobe-kit-{slot}-next")); }
+        tap_button(&mut e, "wardrobe-kit-colour-Teal");
+        tap_button(&mut e, "wardrobe-kit-0-prev");
+        let k = e.svc.profile.kit;
+        assert_eq!((k.head, k.eyes, k.neck, k.cloth, k.colour), (start.head, start.eyes + 2, start.neck + 2, start.cloth + 1, 2));
+        assert_eq!(e.svc.profile.progress.sats, 0);
+        let saved: Profile = serde_json::from_slice(&std::fs::read(dir.join("profile.json")).unwrap()).unwrap();
+        assert_eq!(saved.kit, k, "each tap saves the profile");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    BUTTON_RECTS.with(|r| *r.borrow_mut() = None);
+}

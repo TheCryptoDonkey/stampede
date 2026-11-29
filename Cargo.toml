@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/race-core", "crates/race-render", "crates/race-session", "crates/race-authority", "crates/race-audio", "app"]
+members = ["crates/race-core", "crates/race-render", "crates/character-render", "crates/race-session", "crates/race-authority", "crates/race-audio", "app"]
 
 [workspace.package]
 version = "0.4.16"

@@ -76,6 +76,12 @@ const WHEEL_STRETCH: f32 = 1.3;
 /// per second), so it reads as a blur rather than as running legs.
 const WHEEL_MIN_REVS: f32 = 5.0;
 
+/// Wheel turns per gait cycle for `p` (1 unless the wheel is forced).
+#[cfg(feature = "characters")]
+pub(crate) fn wheel_turns(p: &OstrichPose) -> f32 {
+    rig(p).wk
+}
+
 /// How many wheel turns per gait cycle. The sim advances `gait_phase` by
 /// `speed / stride` cycles a second, with the stride growing from about 1.8 m
 /// to 6 m; a whole-number multiple keeps the phase continuous across the wrap
@@ -482,7 +488,7 @@ fn solve(p: &OstrichPose, time: f32) -> Solved {
                 * Mat4::from_scale(Vec3::new(0.1, 0.14, 0.12)), [1.0, 0.96, 0.85], p.accent);
         }
     }
-    if p.jockey { parts.extend(crate::riders::jockey(p, time, r.u)); }
+    if p.jockey { parts.extend(crate::riders::jockey(p, time, r.u, true, true)); }
     // World-space results.
     let head_world = root * head_local;
     let eyes = [
@@ -503,6 +509,57 @@ fn solve(p: &OstrichPose, time: f32) -> Solved {
 /// All pieces of one ostrich in world space, ready to be instanced.
 pub fn ostrich_parts(pose: &OstrichPose, time: f32) -> Vec<OstrichPart> {
     solve(pose, time).parts
+}
+
+/// The whole-body motion the Nostrich takes from the procedural rig (feature
+/// `characters`): `root` places the rig-local frame in the world (position,
+/// yaw, lean, slope pitch, tumble, knock, flip, scale); `pitch` is the body's
+/// forward lean from speed and turbo (radians, nose down), without the tuck.
+#[cfg(feature = "characters")]
+pub(crate) struct BodyMotion {
+    pub root: Mat4,
+    pub pitch: f32,
+    /// 0..1 of top speed.
+    pub sfp: f32,
+    /// 0..1 turbo wheel blend.
+    pub tw: f32,
+}
+
+#[cfg(feature = "characters")]
+pub(crate) fn body_motion(p: &OstrichPose) -> BodyMotion {
+    let r = rig(p);
+    BodyMotion { root: r.root, pitch: r.body_pitch - 0.25 * r.tuck, sfp: r.sfp, tw: r.tw }
+}
+
+/// What the procedural rig still adds to a Nostrich (feature `characters`):
+/// flames on a burning bird, shells on its head and the jockey (its body
+/// unless `jockey_body` is false, and any held prop; never the saddle, the
+/// Nostrich wears its own). `body` (the hips, as the rig's body frame) and
+/// `head` (the head centre, +Z along the beak) are rig-local in game units;
+/// `seat` is the jockey's seat in the same frame.
+#[cfg(feature = "characters")]
+pub(crate) fn nostrich_extras(p: &OstrichPose, time: f32, root: Mat4, body: Mat4, head: Mat4, seat: Mat4, jockey_body: bool) -> Vec<OstrichPart> {
+    let mut parts = Vec::new();
+    if p.burning {
+        for k in 0..3 {
+            let wave = (time * 16.0 + k as f32 * 2.1).sin();
+            let m = body * Mat4::from_translation(Vec3::new((k as f32 - 1.0) * 0.18, 0.40, -0.74))
+                * Mat4::from_rotation_z(wave * 0.14)
+                * Mat4::from_scale(Vec3::new(0.8, 0.65 + wave * 0.15, 0.8));
+            parts.push(OstrichPart { mesh: MeshId::Flame, model: root * m, tint0: [1.0, 0.22, 0.01], tint1: [1.0, 0.62, 0.04] });
+        }
+    }
+    if p.shells {
+        for k in 0..3 {
+            let o = Vec3::new((k as f32 - 1.0) * 0.09, 0.15, -0.04);
+            let m = head * Mat4::from_translation(o) * Mat4::from_rotation_z(k as f32 * 0.4 - 0.4) * Mat4::from_scale(Vec3::new(0.1, 0.14, 0.12));
+            parts.push(OstrichPart { mesh: MeshId::Shell, model: root * m, tint0: [1.0, 0.96, 0.85], tint1: p.accent });
+        }
+    }
+    if p.jockey {
+        parts.extend(crate::riders::jockey(p, time, seat, jockey_body, false));
+    }
+    parts
 }
 
 /// World matrix of the head: origin at the head centre, +Z along the beak,
@@ -543,6 +600,19 @@ pub(crate) enum Fx {
 /// forced wheel also gets camera-facing motion arcs, so it reads from behind.
 pub(crate) fn turbo_fx(p: &OstrichPose, time: f32, cam: Option<Vec3>) -> Vec<Fx> {
     let r = rig(p);
+    let w = |v: Vec3| (r.root * v.extend(1.0)).truncate();
+    let legs = |k: usize, lag: f32| {
+        let (ph, wph) = r.phases(k, lag);
+        leg_chain(&r, k, ph, wph).map(w)
+    };
+    turbo_fx_with(p, time, cam, &mut { legs })
+}
+
+/// The turbo wheel effects with the legs supplied by `legs(k, lag)`: leg `k`'s hip, knee and
+/// foot in world space, `lag` wheel turns behind the pose (0 = now). The procedural bird
+/// passes its own legs; the Nostrich passes its leg bones, so the ghosts trail the legs it draws.
+pub(crate) fn turbo_fx_with(p: &OstrichPose, time: f32, cam: Option<Vec3>, legs: &mut dyn FnMut(usize, f32) -> [Vec3; 3]) -> Vec<Fx> {
+    let r = rig(p);
     let tw = r.tw;
     if tw < 0.02 {
         return Vec::new();
@@ -575,24 +645,23 @@ pub(crate) fn turbo_fx(p: &OstrichPose, time: f32, cam: Option<Vec3>) -> Vec<Fx>
     };
     for &(j, a) in ghosts {
         for k in 0..2 {
-            let (ph, wph) = r.phases(k, 0.055 * j);
-            let [hip, knee, ank] = leg_chain(&r, k, ph, wph);
+            let [hip, knee, ank] = legs(k, 0.055 * j);
             out.push(Fx::Beam {
-                from: w(hip),
-                to: w(knee),
+                from: hip,
+                to: knee,
                 width: 0.17 * sc,
                 intensity: a * tw,
                 color: leg,
             });
             out.push(Fx::Beam {
-                from: w(knee),
-                to: w(ank),
+                from: knee,
+                to: ank,
                 width: 0.12 * sc,
                 intensity: a * tw * 1.1,
                 color: leg,
             });
             out.push(Fx::Glow {
-                pos: w(ank),
+                pos: ank,
                 size: 0.34 * sc,
                 alpha: 0.5 * a * tw,
                 color: leg,
@@ -656,9 +725,7 @@ pub(crate) fn turbo_fx(p: &OstrichPose, time: f32, cam: Option<Vec3>) -> Vec<Fx>
         ring(&mut out, centre, rz * 0.7, -spin * 0.8, 3, 2.0, 0.30, 1.4, hot);
         // A swirl of arcs round each foot, which is where the eye goes.
         for kk in 0..2 {
-            let (ph, wph) = r.phases(kk, 0.0);
-            let [_, _, ank] = leg_chain(&r, kk, ph, wph);
-            let foot = w(ank);
+            let [_, _, foot] = legs(kk, 0.0);
             ring(&mut out, foot, 0.7 * sc, spin * 1.3 + kk as f32 * 2.0, 3, 2.2, 0.32, 1.6, hot);
             out.push(Fx::Glow { pos: foot, size: 0.9 * sc, alpha: 0.55 * k, color: tint });
         }

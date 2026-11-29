@@ -10,6 +10,11 @@ wgpu = { version = "29", default-features = false, features = ["std", "parking_l
 glam = "0.29"
 bytemuck = { version = "1", features = ["derive"] }
 log = "0.4"
+# Rigged glTF characters (feature "characters"); `rich_rider.rs` seats one on the player's ostrich.
+character-render = { path = "../character-render", optional = true }
+
+[features]
+characters = ["dep:character-render"]
 
 [dev-dependencies]
 png = "0.18"

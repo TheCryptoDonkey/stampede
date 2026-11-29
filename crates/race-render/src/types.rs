@@ -631,6 +631,12 @@ pub struct OstrichPose {
     pub accessory: Accessory,
     /// Hide the head, eyes and accessory (first-person camera).
     pub hide_head: bool,
+    /// Seat the rich rider loaded with `Renderer::load_rich_rider` (feature
+    /// `characters`) in place of the built-in jockey's body while mounted.
+    /// Ignored when none is loaded.
+    pub rich_rider: bool,
+    /// The Nostrich's kit (feature `characters`); the procedural bird ignores it.
+    pub kit: Kit,
 }
 
 impl Default for OstrichPose {
@@ -680,7 +686,116 @@ impl Default for OstrichPose {
             accent: [0.85, 0.15, 0.12],
             accessory: Accessory::None,
             hide_head: false,
+            rich_rider: false,
+            kit: Kit::default(),
         }
+    }
+}
+
+/// Kit colours, by index (sRGB): purple, orange, teal, red, blue, green, pink, black.
+pub const KIT_COLOURS: [(&str, Rgb); 8] = [
+    ("Purple", [0.50, 0.24, 0.78]),
+    ("Orange", [1.0, 0.50, 0.08]),
+    ("Teal", [0.06, 0.62, 0.58]),
+    ("Red", [0.86, 0.12, 0.12]),
+    ("Blue", [0.15, 0.36, 0.90]),
+    ("Green", [0.22, 0.66, 0.22]),
+    ("Pink", [0.98, 0.42, 0.70]),
+    ("Black", [0.09, 0.09, 0.10]),
+];
+/// Head pieces, by [`Kit::head`] (0 is none).
+pub const KIT_HEADS: [&str; 5] = ["None", "Helmet", "Cap", "Crown", "Headphones"];
+/// Eye pieces, by [`Kit::eyes`].
+pub const KIT_EYES: [&str; 3] = ["None", "Goggles", "Shades"];
+/// Neck pieces, by [`Kit::neck`].
+pub const KIT_NECKS: [&str; 4] = ["None", "Scarf", "Bandana", "Bow tie"];
+/// Saddle cloth patterns, by [`Kit::cloth`].
+pub const KIT_CLOTHS: [&str; 4] = ["Plain", "Stripes", "Checks", "Zap"];
+
+/// What the Nostrich wears: one piece per slot (indices into `KIT_HEADS`,
+/// `KIT_EYES`, `KIT_NECKS`, `KIT_CLOTHS`) and the kit colour (`KIT_COLOURS`).
+/// Out-of-range values draw as none (pieces), plain (cloth) or orange (colour).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Kit {
+    pub head: u8,
+    pub eyes: u8,
+    pub neck: u8,
+    pub cloth: u8,
+    pub colour: u8,
+}
+
+impl Default for Kit {
+    /// A helmet, nothing on the eyes or neck, plain cloth, orange: free pieces only.
+    fn default() -> Self {
+        Kit { head: 1, eyes: 0, neck: 0, cloth: 0, colour: 1 }
+    }
+}
+
+/// Kit pieces the game sells as ostrich attire: `(slot, piece, attire id)`, where the slot
+/// is 0 for head, 1 for eyes and 2 for neck and the attire id is the one
+/// the protocol carries (1 scarf, 2 crown, 3 goggles). Every other piece is free.
+pub const PAID_PIECES: [(usize, u8, u8); 3] = [(2, 1, 1), (0, 3, 2), (1, 1, 3)];
+
+/// The attire id that sells the piece `value` in `slot` (0 head, 1 eyes, 2 neck), or 0 if it is free.
+pub fn paid_attire(slot: usize, value: u8) -> u8 {
+    PAID_PIECES.iter().find(|p| p.0 == slot && p.1 == value).map_or(0, |p| p.2)
+}
+
+/// The `(slot, piece)` that attire id `attire` puts on the Nostrich, if it is one of the three.
+pub fn attire_piece(attire: u8) -> Option<(usize, u8)> {
+    PAID_PIECES.iter().find(|p| p.2 == attire).map(|p| (p.0, p.1))
+}
+
+impl Kit {
+    /// No pieces, plain cloth (a riderless bird has no saddle either).
+    pub const BARE: Kit = Kit { head: 0, eyes: 0, neck: 0, cloth: 0, colour: 1 };
+
+    /// A varied kit of free pieces that depends only on `seed` (a seat, a character): bots and
+    /// online opponents, whose kit choices are not sent over the network.
+    pub fn varied(seed: u32) -> Kit {
+        let mut h = seed.wrapping_mul(0x9E37_79B9).wrapping_add(0x7F4A_7C15);
+        let mut next = |n: u32| {
+            h ^= h >> 15;
+            h = h.wrapping_mul(0x2C1B_3C6D);
+            h ^= h >> 12;
+            h = h.wrapping_mul(0x297A_2D39);
+            h ^= h >> 15;
+            (h % n) as u8
+        };
+        Kit { head: next(5), eyes: next(3), neck: next(4), cloth: next(4), colour: next(8) }.without_paid_swapped()
+    }
+
+    /// Paid pieces swapped for free ones of the same kind (crown to cap, goggles to shades,
+    /// scarf to bandana), so a varied kit never shows what the game sells.
+    fn without_paid_swapped(mut self) -> Kit {
+        if paid_attire(0, self.head) != 0 { self.head = 2; }
+        if paid_attire(1, self.eyes) != 0 { self.eyes = 2; }
+        if paid_attire(2, self.neck) != 0 { self.neck = 2; }
+        self
+    }
+
+    /// This kit with the piece that ostrich attire `attire` (1 scarf, 2 crown, 3 goggles) sells put on.
+    pub fn with_attire(mut self, attire: u8) -> Kit {
+        match attire_piece(attire) {
+            Some((0, v)) => self.head = v,
+            Some((1, v)) => self.eyes = v,
+            Some((2, v)) => self.neck = v,
+            _ => {}
+        }
+        self
+    }
+
+    /// This kit with every piece the game sells taken off (the slot goes bare).
+    pub fn without_paid(mut self) -> Kit {
+        if paid_attire(0, self.head) != 0 { self.head = 0; }
+        if paid_attire(1, self.eyes) != 0 { self.eyes = 0; }
+        if paid_attire(2, self.neck) != 0 { self.neck = 0; }
+        self
+    }
+
+    /// The kit colour (sRGB).
+    pub fn colour_rgb(&self) -> Rgb {
+        KIT_COLOURS.get(self.colour as usize).map_or(KIT_COLOURS[1].1, |c| c.1)
     }
 }
 

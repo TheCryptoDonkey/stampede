@@ -211,6 +211,7 @@ pub fn ostrich_pose(gp: &GhostPose, character: u8, time: f32) -> OstrichPose {
         beak: pale(0.95, 0.99, 1.0),
         accent: pale(0.45, 0.78, 1.0),
         accessory: race_render::Accessory::None,
+        kit: race_render::Kit { colour: 4, ..race_render::Kit::BARE },
         ..Default::default()
     }
 }

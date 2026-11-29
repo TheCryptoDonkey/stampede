@@ -181,7 +181,10 @@ fn cake_spot(head: Vec3, bite: f32) -> Vec3 {
     head + Mat4::from_rotation_y(CAKE_HEAD_YAW).transform_vector3(Vec3::new(0.0, -0.2 + bite, 0.4))
 }
 
-pub(crate) fn jockey(p: &OstrichPose, time: f32, seat: Mat4) -> Vec<OstrichPart> {
+/// The jockey's frame in world space (before its build's width and height):
+/// on the saddle of the body frame `seat`, or thrown, tumbling, leaping back
+/// on, or on foot beside the bird.
+pub(crate) fn jockey_frame(p: &OstrichPose, seat: Mat4) -> Mat4 {
     let style = effective_style(p);
     let throw = knock_fx(style, p.knock_age, p.knock_side);
     let flying = style != KnockStyle::None && p.knock_age < THROW_SECS;
@@ -209,27 +212,6 @@ pub(crate) fn jockey(p: &OstrichPose, time: f32, seat: Mat4) -> Vec<OstrichPart>
         * Mat4::from_rotation_z(p.lean)
         * Mat4::from_rotation_x(p.pitch)
         * Mat4::from_scale(Vec3::splat(p.scale));
-    let shape = p.rider % 4;
-    let height = 0.94 + shape as f32 * 0.045;
-    let width = 0.94 + (3 - shape) as f32 * 0.04;
-    let skin = [
-        [0.94, 0.71, 0.52],
-        [0.64, 0.39, 0.25],
-        [0.83, 0.58, 0.4],
-        [0.4, 0.24, 0.16],
-    ][shape as usize];
-    let shirt = match p.attire[1] {
-        1 => [1.0, 0.43, 0.06],
-        2 => [0.35, 0.16, 0.65],
-        3 => [0.12, 0.65, 0.55],
-        _ => p.accent,
-    };
-    let laughing = p.tumble > 0.25 && p.tumble < 0.78;
-    let giggle = if laughing {
-        (time * 20.0).sin() * 0.055
-    } else {
-        0.0
-    };
     let rider = if p.dismounted {
         if flying {
             Mat4::from_translation(Vec3::Y * throw.lift) * tumble
@@ -254,7 +236,37 @@ pub(crate) fn jockey(p: &OstrichPose, time: f32, seat: Mat4) -> Vec<OstrichPart>
     } else {
         seat * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.22))
     };
-    let r = root * rider * Mat4::from_scale(Vec3::new(width, height, 1.0));
+    root * rider
+}
+
+/// The built-in jockey. `with_body` false leaves out its body (a rich rider
+/// replaces it) and keeps any held prop; `saddle` false leaves out the saddle
+/// (the Nostrich wears its own).
+pub(crate) fn jockey(p: &OstrichPose, time: f32, seat: Mat4, with_body: bool, saddle: bool) -> Vec<OstrichPart> {
+    let style = effective_style(p);
+    let flying = style != KnockStyle::None && p.knock_age < THROW_SECS;
+    let shape = p.rider % 4;
+    let height = 0.94 + shape as f32 * 0.045;
+    let width = 0.94 + (3 - shape) as f32 * 0.04;
+    let skin = [
+        [0.94, 0.71, 0.52],
+        [0.64, 0.39, 0.25],
+        [0.83, 0.58, 0.4],
+        [0.4, 0.24, 0.16],
+    ][shape as usize];
+    let shirt = match p.attire[1] {
+        1 => [1.0, 0.43, 0.06],
+        2 => [0.35, 0.16, 0.65],
+        3 => [0.12, 0.65, 0.55],
+        _ => p.accent,
+    };
+    let laughing = p.tumble > 0.25 && p.tumble < 0.78;
+    let giggle = if laughing {
+        (time * 20.0).sin() * 0.055
+    } else {
+        0.0
+    };
+    let r = jockey_frame(p, seat) * Mat4::from_scale(Vec3::new(width, height, 1.0));
     let mut out = Vec::with_capacity(32);
     let mut push = |mesh, model, col: Rgb| {
         out.push(OstrichPart {
@@ -265,45 +277,43 @@ pub(crate) fn jockey(p: &OstrichPose, time: f32, seat: Mat4) -> Vec<OstrichPart>
         })
     };
     // Saddle, breeches, boots and a slight forward racing crouch.
-    if !p.dismounted {
-        push(
-            MeshId::Saddle,
-            Mat4::from_translation(Vec3::new(0.0, 0.48, 0.0)),
-            shirt,
-        );
+    if !p.dismounted && saddle {
+        push(MeshId::Saddle, Mat4::from_translation(Vec3::new(0.0, 0.48, 0.0)), shirt);
     }
-    for side in [-1.0, 1.0] {
-        let hip = Vec3::new(side * 0.22, 0.62, 0.0);
-        let stride = if p.dismounted && p.chase_age >= 0.0 {
-            (time * 21.0 + side * PI * 0.5).sin() * 0.45
-        } else {
-            0.0
-        };
-        let knee = Vec3::new(
-            side * if p.dismounted { 0.22 } else { 0.56 },
-            0.29,
-            0.32 + stride,
-        );
-        let boot = Vec3::new(
-            side * if p.dismounted { 0.22 } else { 0.57 },
-            -0.06,
-            0.18 - stride,
-        );
-        push(
-            MeshId::SmallBall,
-            limb_ball(hip, knee, 0.13),
-            [0.9, 0.88, 0.79],
-        );
-        push(
-            MeshId::SmallBall,
-            limb_ball(knee, boot, 0.105),
-            [0.12, 0.10, 0.13],
-        );
-        push(
-            MeshId::SmallBall,
-            tr(boot, Vec3::new(0.12, 0.09, 0.22)),
-            [0.10, 0.08, 0.11],
-        );
+    if with_body {
+        for side in [-1.0, 1.0] {
+            let hip = Vec3::new(side * 0.22, 0.62, 0.0);
+            let stride = if p.dismounted && p.chase_age >= 0.0 {
+                (time * 21.0 + side * PI * 0.5).sin() * 0.45
+            } else {
+                0.0
+            };
+            let knee = Vec3::new(
+                side * if p.dismounted { 0.22 } else { 0.56 },
+                0.29,
+                0.32 + stride,
+            );
+            let boot = Vec3::new(
+                side * if p.dismounted { 0.22 } else { 0.57 },
+                -0.06,
+                0.18 - stride,
+            );
+            push(
+                MeshId::SmallBall,
+                limb_ball(hip, knee, 0.13),
+                [0.9, 0.88, 0.79],
+            );
+            push(
+                MeshId::SmallBall,
+                limb_ball(knee, boot, 0.105),
+                [0.12, 0.10, 0.13],
+            );
+            push(
+                MeshId::SmallBall,
+                tr(boot, Vec3::new(0.12, 0.09, 0.22)),
+                [0.10, 0.08, 0.11],
+            );
+        }
     }
     let lean = if p.laptop {
         0.23
@@ -314,70 +324,74 @@ pub(crate) fn jockey(p: &OstrichPose, time: f32, seat: Mat4) -> Vec<OstrichPart>
     };
     let body =
         Mat4::from_translation(Vec3::new(0.0, 0.92 + giggle, 0.08)) * Mat4::from_rotation_x(lean);
-    push(
-        MeshId::Jersey,
-        body,
-        shirt,
-    );
+    if with_body {
+        push(
+            MeshId::Jersey,
+            body,
+            shirt,
+        );
+    }
     let head = Vec3::new(0.0, 1.48 + giggle, 0.1 + lean * 0.3);
     // An eating jockey turns its head side-on; everything on the face turns with it.
     let eating = p.cake && !p.dismounted;
     let turn = if eating { Mat4::from_rotation_y(CAKE_HEAD_YAW) } else { Mat4::IDENTITY };
     let head_m = Mat4::from_translation(head) * turn;
     let bite = (time * 5.0).sin() * 0.1;
-    push(MeshId::JockeyHead, head_m, skin);
-    push(MeshId::JockeyHelmet, head_m, shirt);
-    for side in [-1.0, 1.0] {
-        let eye = Vec3::new(side * 0.085, 0.005, 0.198);
-        push(
-            MeshId::SmallBall,
-            head_m * tr(eye, Vec3::new(0.034, if laughing { 0.013 } else { 0.04 }, 0.018)),
-            [0.05; 3],
-        );
-        let shoulder = Vec3::new(side * 0.25, 1.13, 0.1);
-        let elbow = Vec3::new(side * 0.39, 0.91, 0.29);
-        let hand = if p.printing {
-            if side > 0.0 {
-                Vec3::new(
-                    0.55,
-                    0.9 + (time * 16.0).sin() * 0.15,
-                    0.53 + (time * 16.0).cos() * 0.15,
-                )
-            } else {
-                Vec3::new(-0.27, 0.95, 0.58)
-            }
-        } else if p.dismounted && flying && style == KnockStyle::Printer {
-            // Arms flailing as the jockey slides off.
-            Vec3::new(
-                side * 0.5,
-                1.35 + (time * 30.0 + side * 2.0).sin() * 0.3,
-                0.1 + (time * 30.0 + side * 2.0).cos() * 0.3,
-            )
-        } else if p.dismounted {
-            Vec3::new(
-                side * 0.3,
-                0.82,
-                0.2 + if p.chase_age >= 0.0 {
-                    (time * 21.0 + side * PI * 0.5).sin() * 0.25
+    if with_body {
+        push(MeshId::JockeyHead, head_m, skin);
+        push(MeshId::JockeyHelmet, head_m, shirt);
+        for side in [-1.0, 1.0] {
+            let eye = Vec3::new(side * 0.085, 0.005, 0.198);
+            push(
+                MeshId::SmallBall,
+                head_m * tr(eye, Vec3::new(0.034, if laughing { 0.013 } else { 0.04 }, 0.018)),
+                [0.05; 3],
+            );
+            let shoulder = Vec3::new(side * 0.25, 1.13, 0.1);
+            let elbow = Vec3::new(side * 0.39, 0.91, 0.29);
+            let hand = if p.printing {
+                if side > 0.0 {
+                    Vec3::new(
+                        0.55,
+                        0.9 + (time * 16.0).sin() * 0.15,
+                        0.53 + (time * 16.0).cos() * 0.15,
+                    )
                 } else {
-                    0.0
-                },
-            )
-        } else if p.laptop {
-            Vec3::new(
-                side * 0.15,
-                0.84 + (time * 35.0 + side * 2.0).sin() * 0.04,
-                0.58,
-            )
-        } else if p.cake {
-            // Both hands hold the plate in front of the turned face.
-            cake_spot(head, bite) + turn.transform_vector3(Vec3::new(side * 0.2, -0.04, -0.03))
-        } else {
-            Vec3::new(side * 0.17, 0.85, 0.52)
-        };
-        push(MeshId::SmallBall, limb_ball(shoulder, elbow, 0.095), shirt);
-        push(MeshId::SmallBall, limb_ball(elbow, hand, 0.075), skin);
-        push(MeshId::Ball, tr(hand, Vec3::splat(0.09)), [0.96, 0.93, 0.83]);
+                    Vec3::new(-0.27, 0.95, 0.58)
+                }
+            } else if p.dismounted && flying && style == KnockStyle::Printer {
+                // Arms flailing as the jockey slides off.
+                Vec3::new(
+                    side * 0.5,
+                    1.35 + (time * 30.0 + side * 2.0).sin() * 0.3,
+                    0.1 + (time * 30.0 + side * 2.0).cos() * 0.3,
+                )
+            } else if p.dismounted {
+                Vec3::new(
+                    side * 0.3,
+                    0.82,
+                    0.2 + if p.chase_age >= 0.0 {
+                        (time * 21.0 + side * PI * 0.5).sin() * 0.25
+                    } else {
+                        0.0
+                    },
+                )
+            } else if p.laptop {
+                Vec3::new(
+                    side * 0.15,
+                    0.84 + (time * 35.0 + side * 2.0).sin() * 0.04,
+                    0.58,
+                )
+            } else if p.cake {
+                // Both hands hold the plate in front of the turned face.
+                cake_spot(head, bite) + turn.transform_vector3(Vec3::new(side * 0.2, -0.04, -0.03))
+            } else {
+                Vec3::new(side * 0.17, 0.85, 0.52)
+            };
+            push(MeshId::SmallBall, limb_ball(shoulder, elbow, 0.095), shirt);
+            push(MeshId::SmallBall, limb_ball(elbow, hand, 0.075), skin);
+            push(MeshId::Ball, tr(hand, Vec3::splat(0.09)), [0.96, 0.93, 0.83]);
+        }
     }
     // The mouth opens as the cake comes up to it, then chews.
     let mouth = if laughing {
@@ -387,11 +401,13 @@ pub(crate) fn jockey(p: &OstrichPose, time: f32, seat: Mat4) -> Vec<OstrichPart>
     } else {
         0.018
     };
-    push(
-        MeshId::SmallBall,
-        head_m * tr(Vec3::new(0.0, -0.10, 0.19), Vec3::new(0.085, mouth, 0.025)),
-        [0.3, 0.07, 0.06],
-    );
+    if with_body {
+        push(
+            MeshId::SmallBall,
+            head_m * tr(Vec3::new(0.0, -0.10, 0.19), Vec3::new(0.085, mouth, 0.025)),
+            [0.3, 0.07, 0.06],
+        );
+    }
     if p.laptop {
         push(MeshId::LaptopBase, Mat4::from_translation(Vec3::new(0.0, 0.79, 0.56)), [1.0; 3]);
         let screen = Mat4::from_translation(Vec3::new(0.0, 0.99, 0.75)) * Mat4::from_rotation_x(-0.15);
@@ -442,7 +458,7 @@ pub(crate) fn jockey(p: &OstrichPose, time: f32, seat: Mat4) -> Vec<OstrichPart>
         push(MeshId::Plate, Mat4::from_translation(c - Vec3::Y * 0.035) * turn, [1.0; 3]);
         push(MeshId::CakeSlice, Mat4::from_translation(c) * turn, [1.0; 3]);
     }
-    if p.shells {
+    if p.shells && with_body {
         for k in 0..3 {
             push(
                 MeshId::Shell,
@@ -863,7 +879,7 @@ mod tests {
                     ..Default::default()
                 };
                 assert!(ostrich_knock(&pose).is_finite());
-                for part in jockey(&pose, k as f32 * 0.1, Mat4::IDENTITY) {
+                for part in jockey(&pose, k as f32 * 0.1, Mat4::IDENTITY, true, true) {
                     assert!(part.model.is_finite(), "{style:?} at step {k}");
                 }
             }
@@ -874,7 +890,7 @@ mod tests {
     fn an_eating_jockey_holds_the_cake_out_beside_a_head_turned_side_on() {
         let parts = |cake: bool| {
             let pose = OstrichPose { cake, ..OstrichPose::default() };
-            jockey(&pose, 0.7, Mat4::IDENTITY)
+            jockey(&pose, 0.7, Mat4::IDENTITY, true, true)
         };
         let pos = |ps: &[OstrichPart], mesh| {
             ps.iter().find(|q| q.mesh == mesh).map(|q| q.model.w_axis.truncate())
