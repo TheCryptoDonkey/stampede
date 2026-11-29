@@ -3,11 +3,20 @@
 //!
 //! cargo run -p character-render --example charview --release -- \
 //!     <file.glb> <out_dir> <prefix> [--anim <name|index>] [--plain] [--height m]
-//!     [--max-tex px] [--msaa 1|4] [--frames n] [--count n (default 1, 8, 16)] <turntable|strip|crowd|timing|info>...
+//!     [--max-tex px] [--msaa 1|4] [--frames n] [--count n (default 1, 8, 16)]
+//!     [--tint-slot <material|prefix*>=<slot>]... [--tint <slot>=<#rrggbb[/div]|r,g,b>]...
+//!     [--parts a,b,..] [--kit <kit.glb> [--kit-parts a,b,..] [--anchor <part>=<node>]...]
+//!     [--turn <node>=<x>,<y>,<z> (degrees, local, on top of the clip)]...
+//!     [--from <clip> (crossfade from this clip to --anim)] [--focus <node>] [--zoom k]
+//!     [--view deg] [--strip-frames n]
+//!     <turntable|strip|crossfade|crowd|timing|info>...
 //! Env: WGPU_BACKEND=gl to force the GL backend.
+//!
+//! `--tint` colours: `#rrggbb` is sRGB, turned linear and divided by `div`
+//! (the Nostrich's feather rule is `#rrggbb/0.824`); `r,g,b` is linear as given.
 
-use glam::{Mat4, Vec3};
-use character_render::{CharDraw, CharView, CharacterAsset, CharacterRenderer};
+use glam::{EulerRot, Mat4, Quat, Vec3};
+use character_render::{Attachment, CharDraw, CharView, CharacterAsset, CharacterRenderer, Pose, ALL_PARTS, TINT_SLOTS};
 use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -184,7 +193,22 @@ const TINTS: [[f32; 3]; 8] = [
     [0.75, 0.75, 0.9],
 ];
 
-type Placed = (Mat4, [f32; 3]);
+type Tints = [[f32; 3]; TINT_SLOTS];
+type Placed = (Mat4, Tints);
+
+/// A kit drawn on the character: its renderer handle, how it follows the
+/// character's pose, and which of its parts to draw.
+struct Kit {
+    handle: usize,
+    attach: Attachment,
+    parts: u64,
+}
+
+/// One posed instance: the character's palette and, with a kit, the kit's.
+struct Posed {
+    pal: Vec<Mat4>,
+    kit: Vec<Mat4>,
+}
 
 struct Ctx {
     gpu: Gpu,
@@ -193,13 +217,95 @@ struct Ctx {
     asset: CharacterAsset,
     ground: usize,
     clip: Option<usize>,
+    /// Crossfade source clip (`--from`).
+    from: Option<usize>,
+    /// Local rotations added on top of the clip (`--turn`).
+    turns: Vec<(usize, Quat)>,
+    parts: u64,
+    tints: Tints,
+    kit: Option<Kit>,
+    focus: Option<usize>,
+    zoom: f32,
+    view_deg: Option<f32>,
+    strip_frames: usize,
     height: f32,
     out: PathBuf,
     prefix: String,
     look_tag: &'static str,
 }
 
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// `#rrggbb[/div]` (sRGB, made linear, divided) or `r,g,b` (linear).
+fn parse_colour(v: &str) -> [f32; 3] {
+    if let Some(hex) = v.strip_prefix('#') {
+        let (hex, div) = hex.split_once('/').map_or((hex, 1.0), |(h, d)| (h, d.parse::<f32>().expect("tint divisor")));
+        let n = u32::from_str_radix(hex, 16).expect("tint #rrggbb");
+        let ch = |k: u32| srgb_to_linear(((n >> k) & 255) as f32 / 255.0) / div;
+        [ch(16), ch(8), ch(0)]
+    } else {
+        let c: Vec<f32> = v.split(',').map(|x| x.trim().parse().expect("tint r,g,b")).collect();
+        [c[0], c[1], c[2]]
+    }
+}
+
+/// `name=value`.
+fn split_eq(v: &str) -> (&str, &str) {
+    v.split_once('=').unwrap_or_else(|| panic!("expected name=value, got {v}"))
+}
+
+/// Tint slot rules: exact material names, or prefixes ending in `*`.
+fn slot_of(rules: &[(String, usize)], name: &str) -> Option<usize> {
+    rules.iter().find(|(r, _)| r.strip_suffix('*').map_or(r == name, |p| name.starts_with(p))).map(|&(_, s)| s)
+}
+
+fn parts_of(asset: &CharacterAsset, list: &Option<String>, what: &str) -> u64 {
+    let Some(list) = list else { return ALL_PARTS };
+    let names: Vec<&str> = list.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    for n in &names {
+        if asset.part_index(n).is_none() {
+            panic!("{what} has no part {n}; parts: {:?}", asset.parts.iter().map(|p| &p.name).collect::<Vec<_>>());
+        }
+    }
+    asset.part_mask(&names)
+}
+
 impl Ctx {
+    /// The character (and kit) posed at `t`: the clip, crossfaded from `--from`
+    /// by `fade` when given, with the `--turn` rotations on top.
+    fn posed(&self, t: f32, fade: Option<f32>) -> Posed {
+        let mut pose = Pose::default();
+        self.asset.sample(self.clip, t, &mut pose);
+        if let (Some(from), Some(w)) = (self.from, fade) {
+            let mut src = Pose::default();
+            self.asset.sample(Some(from), t, &mut src);
+            src.blend(&pose, w);
+            pose = src;
+        }
+        for &(n, q) in &self.turns {
+            pose.rotate(n, q);
+        }
+        let mut world = Vec::new();
+        self.asset.model_space(&pose, &mut world);
+        let mut pal = Vec::new();
+        self.asset.palette_from(&world, &mut pal);
+        let mut kit = Vec::new();
+        if let Some(k) = &self.kit {
+            k.attach.palette(&world, &mut kit);
+        }
+        Posed { pal, kit }
+    }
+
+    /// Where the camera aims: the `--focus` node at rest, else half height.
+    fn aim(&self) -> Vec3 {
+        match self.focus {
+            Some(n) => (self.model(Vec3::ZERO, 0.0) * self.asset.node_transform(&self.asset.rest_pose(), n)).w_axis.truncate(),
+            None => Vec3::new(0.0, self.height * 0.5, 0.0),
+        }
+    }
+
     fn model(&self, pos: Vec3, yaw: f32) -> Mat4 {
         Mat4::from_translation(pos) * Mat4::from_rotation_y(yaw) * Mat4::from_scale(Vec3::splat(self.height)) * self.asset.fit
     }
@@ -208,8 +314,8 @@ impl Ctx {
         self.clip.map(|c| self.asset.clips[c].duration).unwrap_or(1.0)
     }
 
-    /// Instances on a grid, each at its own animation phase: (palettes, placements, radius).
-    fn crowd(&self, n: usize, t: f32) -> (Vec<Vec<glam::Mat4>>, Vec<Placed>, f32) {
+    /// Instances on a grid, each at its own animation phase: (poses, placements, radius).
+    fn crowd(&self, n: usize, t: f32) -> (Vec<Posed>, Vec<Placed>, f32) {
         let foot = self.asset.extent.x.max(self.asset.extent.z) * self.height;
         // Spacing allows for the yaw jitter (up to 0.45 rad) on long bodies.
         let (ex, ez) = (self.asset.extent.x * self.height, self.asset.extent.z * self.height);
@@ -223,21 +329,28 @@ impl Ctx {
             let pos = Vec3::new(cx * sx, 0.0, cz * sz);
             let yaw = (i as f32 * 2.399).sin() * 0.45;
             let phase = i as f32 / n as f32 * self.duration();
-            let mut p = Vec::new();
-            self.asset.pose(self.clip, t + phase, &mut p);
-            pals.push(p);
-            models.push((self.model(pos, yaw), TINTS[i % TINTS.len()]));
+            pals.push(self.posed(t + phase, None));
+            // Slot 0 varies per instance, as a multiplier on the chosen tint.
+            let mut tints = self.tints;
+            tints[0] = std::array::from_fn(|c| tints[0][c] * TINTS[i % TINTS.len()][c]);
+            models.push((self.model(pos, yaw), tints));
         }
         let r = 0.5 * ((cols as f32 * sx).powi(2) + (rows as f32 * sz).powi(2)).sqrt() + foot * 0.25;
         (pals, models, r)
     }
 
-    fn frame(&mut self, off: &Offscreen, cam: &Camera, pals: &[Vec<Mat4>], models: &[Placed], ground_r: f32) {
+    fn frame(&mut self, off: &Offscreen, cam: &Camera, pals: &[Posed], models: &[Placed], ground_r: f32) {
         let gm = Mat4::from_scale(Vec3::new(ground_r, 1.0, ground_r));
         let ident = [Mat4::IDENTITY];
         let mut draws = vec![CharDraw { outline: false, ..CharDraw::new(self.ground, gm, &ident) }];
-        for (p, (m, tint)) in pals.iter().zip(models) {
-            draws.push(CharDraw { tints: [*tint; 2], ..CharDraw::new(0, *m, p) });
+        // Characters first, then their kits: adjacent instances of one asset share draws.
+        for (p, (m, tints)) in pals.iter().zip(models) {
+            draws.push(CharDraw { tints: *tints, parts: self.parts, ..CharDraw::new(0, *m, &p.pal) });
+        }
+        if let Some(k) = &self.kit {
+            for (p, (m, tints)) in pals.iter().zip(models) {
+                draws.push(CharDraw { tints: *tints, parts: k.parts, ..CharDraw::new(k.handle, *m, &p.kit) });
+            }
         }
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         let sun = Vec3::new(0.45, 0.8, 0.55);
@@ -247,7 +360,7 @@ impl Ctx {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn shot(&mut self, name: &str, off: &Offscreen, cam: &Camera, pals: &[Vec<Mat4>], models: &[Placed], ground_r: f32) -> Vec<u8> {
+    fn shot(&mut self, name: &str, off: &Offscreen, cam: &Camera, pals: &[Posed], models: &[Placed], ground_r: f32) -> Vec<u8> {
         self.frame(off, cam, pals, models, ground_r);
         let rgba = off.read_rgba(&self.gpu.device, &self.gpu.queue).expect("readback");
         let path = self.out.join(format!("{}_{}_{}.png", self.prefix, self.look_tag, name));
@@ -256,17 +369,20 @@ impl Ctx {
         rgba
     }
 
-    fn orbit(&self, angle: f32, radius: f32, aim_y: f32, elev: f32, aspect: f32) -> Camera {
+    fn orbit(&self, angle: f32, radius: f32, target: Vec3, elev: f32, aspect: f32) -> Camera {
         let fov = 35f32.to_radians();
         let hfov = 2.0 * ((fov * 0.5).tan() * aspect).atan();
         let d = radius / (fov.min(hfov) * 0.5).tan() * 1.05;
         let dir = Vec3::new(angle.sin(), elev, angle.cos()).normalize();
-        let target = Vec3::new(0.0, aim_y, 0.0);
         Camera { eye: target + dir * d, target, up: Vec3::Y, fov_y: fov, near: 0.05, far: d * 4.0 + 50.0 }
     }
 
     fn single_radius(&self) -> f32 {
-        0.5 * (self.asset.extent * self.height).length()
+        0.5 * (self.asset.extent * self.height).length() * self.zoom
+    }
+
+    fn one(&self) -> Vec<Placed> {
+        vec![(self.model(Vec3::ZERO, 0.0), self.tints)]
     }
 }
 
@@ -285,6 +401,9 @@ fn main() {
     let (mut anim, mut plain, mut height, mut max_tex, mut msaa, mut frames) = (None, false, 1.8f32, 2048u32, 4u32, 600usize);
     let mut counts = vec![1usize, 8, 16];
     let mut cmds = Vec::new();
+    let (mut slot_rules, mut tints): (Vec<(String, usize)>, Tints) = (Vec::new(), [[1.0; 3]; TINT_SLOTS]);
+    let (mut parts, mut kit_file, mut kit_parts, mut anchors, mut turns) = (None, None, None, Vec::<(String, String)>::new(), Vec::<(String, Vec3)>::new());
+    let (mut from, mut focus, mut zoom, mut view_deg, mut strip_frames) = (None, None, 1.0f32, None, 6usize);
     let mut it = args[3..].iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().expect("missing value").clone();
@@ -296,13 +415,43 @@ fn main() {
             "--msaa" => msaa = val().parse().unwrap(),
             "--frames" => frames = val().parse().unwrap(),
             "--count" => counts = vec![val().parse().unwrap()],
+            "--tint-slot" => {
+                let v = val();
+                let (m, k) = split_eq(&v);
+                slot_rules.push((m.to_string(), k.parse().expect("slot")));
+            }
+            "--tint" => {
+                let v = val();
+                let (k, c) = split_eq(&v);
+                tints[k.parse::<usize>().expect("slot").min(TINT_SLOTS - 1)] = parse_colour(c);
+            }
+            "--parts" => parts = Some(val()),
+            "--kit" => kit_file = Some(PathBuf::from(val())),
+            "--kit-parts" => kit_parts = Some(val()),
+            "--anchor" => {
+                let v = val();
+                let (p, n) = split_eq(&v);
+                anchors.push((p.to_string(), n.to_string()));
+            }
+            "--turn" => {
+                let v = val();
+                let (n, d) = split_eq(&v);
+                let d: Vec<f32> = d.split(',').map(|x| x.trim().parse().expect("degrees")).collect();
+                turns.push((n.to_string(), Vec3::new(d[0], d[1], d[2])));
+            }
+            "--from" => from = Some(val()),
+            "--focus" => focus = Some(val()),
+            "--zoom" => zoom = val().parse().unwrap(),
+            "--view" => view_deg = Some(val().parse().unwrap()),
+            "--strip-frames" => strip_frames = val().parse().unwrap(),
             c => cmds.push(c.to_string()),
         }
     }
 
     let gpu = headless();
     let t0 = Instant::now();
-    let (asset, st) = CharacterAsset::load(&file, max_tex).unwrap_or_else(|e| panic!("load {}: {e}", file.display()));
+    let (mut asset, st) = CharacterAsset::load(&file, max_tex).unwrap_or_else(|e| panic!("load {}: {e}", file.display()));
+    let slotted = asset.assign_tint_slots(|m| slot_of(&slot_rules, m));
     let load_ms = t0.elapsed().as_secs_f64() * 1e3;
     println!(
         "loaded {} in {load_ms:.0} ms: {} triangles, {} vertices, {} joints, skinned {}, {} materials, {} textures ({:.1} MB RGBA8 with mips), clips {:?}",
@@ -317,17 +466,65 @@ fn main() {
         asset.clips.iter().map(|c| format!("{} {:.2}s", c.name, c.duration)).collect::<Vec<_>>()
     );
     println!("raw position bounds {:?}  rest-pose skinned bounds {:?}  fitted extent {:?}", asset.raw_bounds, asset.rest_bounds, asset.extent);
+    println!(
+        "parts {:?}; materials {:?}; {slotted} with a tint slot",
+        asset.parts.iter().map(|p| &p.name).collect::<Vec<_>>(),
+        asset.materials.iter().map(|m| format!("{} {:?}{}", m.name.as_deref().unwrap_or("?"), m.alpha, m.tint_slot.map_or(String::new(), |s| format!(" slot {s}")))).collect::<Vec<_>>()
+    );
     let clip = anim.as_deref().map(|a| asset.clip_index(a).unwrap_or_else(|| panic!("no clip {a}")));
+    let from = from.as_deref().map(|a| asset.clip_index(a).unwrap_or_else(|| panic!("no clip {a}")));
+    let node = |n: &str| asset.node_index(n).unwrap_or_else(|| panic!("no node {n}"));
+    let turns: Vec<(usize, Quat)> =
+        turns.iter().map(|(n, d)| (node(n), Quat::from_euler(EulerRot::XYZ, d.x.to_radians(), d.y.to_radians(), d.z.to_radians()))).collect();
+    let focus = focus.as_deref().map(node);
+    let parts = parts_of(&asset, &parts, "the character");
 
     let mut cr = CharacterRenderer::new(&gpu.device, &gpu.queue, SHOT_FORMAT, wgpu::TextureFormat::Depth24Plus, 1);
     cr.look.toon = !plain;
     let t1 = Instant::now();
     cr.load(&gpu.device, &gpu.queue, &asset);
     let ground = cr.load(&gpu.device, &gpu.queue, &CharacterAsset::ground_disc(1.0, [0.80, 0.70, 0.50]));
+    let kit = kit_file.map(|f| {
+        let (mut k, ks) = CharacterAsset::load(&f, max_tex).unwrap_or_else(|e| panic!("load {}: {e}", f.display()));
+        let slotted = k.assign_tint_slots(|m| slot_of(&slot_rules, m));
+        let pairs: Vec<(&str, &str)> = anchors.iter().map(|(p, n)| (p.as_str(), n.as_str())).collect();
+        let attach = k.attach_to(&asset, &pairs);
+        println!(
+            "kit {}: {} triangles, {} joints, parts {:?}, {slotted} materials with a tint slot, unmatched {:?}",
+            f.display(),
+            ks.triangles,
+            ks.joints,
+            k.parts.iter().map(|p| &p.name).collect::<Vec<_>>(),
+            attach.unmatched
+        );
+        let parts = parts_of(&k, &kit_parts, "the kit");
+        let handle = cr.load(&gpu.device, &gpu.queue, &k);
+        Kit { handle, attach, parts }
+    });
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
     println!("upload {:.0} ms", t1.elapsed().as_secs_f64() * 1e3);
     let adapter = gpu.adapter.clone();
-    let mut cx = Ctx { gpu, cr, msaa, asset, ground, clip, height, out, prefix, look_tag: if plain { "plain" } else { "toon" } };
+    let mut cx = Ctx {
+        gpu,
+        cr,
+        msaa,
+        asset,
+        ground,
+        clip,
+        from,
+        turns,
+        parts,
+        tints,
+        kit,
+        focus,
+        zoom,
+        view_deg,
+        strip_frames,
+        height,
+        out,
+        prefix,
+        look_tag: if plain { "plain" } else { "toon" },
+    };
 
     let (w, h) = (1280u32, 720u32);
     let aspect = w as f32 / h as f32;
@@ -336,36 +533,42 @@ fn main() {
             "info" => {}
             "turntable" => {
                 let off = Offscreen::new(&cx.gpu.device, w, h);
-                let mut p = Vec::new();
-                cx.asset.pose(cx.clip, cx.duration() * 0.25, &mut p);
-                let models = vec![(cx.model(Vec3::ZERO, 0.0), [1.0; 3])];
+                let p = cx.posed(cx.duration() * 0.25, Some(1.0));
+                let models = cx.one();
                 let r = cx.single_radius();
-                let aim = cx.height * 0.5;
+                let aim = cx.aim();
+                let ground_r = 0.5 * (cx.asset.extent * cx.height).length() * 1.6;
+                let start = cx.view_deg.unwrap_or(0.0).to_radians();
                 let mut shots = Vec::new();
                 for k in 0..8 {
-                    let cam = cx.orbit(k as f32 * TAU / 8.0, r, aim, 0.22, aspect);
-                    shots.push(cx.shot(&format!("turntable_{k}"), &off, &cam, std::slice::from_ref(&p), &models, r * 1.6));
+                    let cam = cx.orbit(start + k as f32 * TAU / 8.0, r, aim, 0.22, aspect);
+                    shots.push(cx.shot(&format!("turntable_{k}"), &off, &cam, std::slice::from_ref(&p), &models, ground_r));
                 }
                 sheet(&cx.out.join(format!("{}_{}_turntable_sheet.png", cx.prefix, cx.look_tag)), w, h, 4, &shots);
             }
-            "strip" => {
+            "strip" | "crossfade" => {
+                // crossfade: the fade from --from to --anim runs from 0 to 1 over
+                // the frames, while time runs over one loop of --anim.
+                let fade = cmd == "crossfade";
                 let off = Offscreen::new(&cx.gpu.device, w, h);
-                let models = vec![(cx.model(Vec3::ZERO, 0.0), [1.0; 3])];
+                let models = cx.one();
                 let r = cx.single_radius();
-                let cam = cx.orbit(PI * 0.3, r, cx.height * 0.5, 0.18, aspect);
+                let ground_r = 0.5 * (cx.asset.extent * cx.height).length() * 1.6;
+                let cam = cx.orbit(cx.view_deg.map_or(PI * 0.3, f32::to_radians), r, cx.aim(), 0.18, aspect);
+                let n = cx.strip_frames.max(2);
                 let mut shots = Vec::new();
-                for k in 0..6 {
-                    let mut p = Vec::new();
-                    cx.asset.pose(cx.clip, k as f32 * cx.duration() / 6.0, &mut p);
-                    shots.push(cx.shot(&format!("strip_{k}"), &off, &cam, std::slice::from_ref(&p), &models, r * 1.6));
+                for k in 0..n {
+                    let w = k as f32 / (n - 1) as f32;
+                    let p = if fade { cx.posed(w * cx.duration(), Some(w)) } else { cx.posed(k as f32 * cx.duration() / n as f32, Some(1.0)) };
+                    shots.push(cx.shot(&format!("{cmd}_{k}"), &off, &cam, std::slice::from_ref(&p), &models, ground_r));
                 }
-                sheet(&cx.out.join(format!("{}_{}_strip_sheet.png", cx.prefix, cx.look_tag)), w, h, 3, &shots);
+                sheet(&cx.out.join(format!("{}_{}_{cmd}_sheet.png", cx.prefix, cx.look_tag)), w, h, if n % 4 == 0 { 4 } else { 3 }, &shots);
             }
             "crowd" => {
                 let off = Offscreen::new(&cx.gpu.device, w, h);
                 for &n in &counts {
                     let (pals, models, r) = cx.crowd(n, 0.3);
-                    let cam = cx.orbit(0.35, r * 0.8, cx.height * 0.4, 0.42, aspect);
+                    let cam = cx.orbit(0.35, r * 0.8, Vec3::new(0.0, cx.height * 0.4, 0.0), 0.42, aspect);
                     cx.shot(&format!("crowd_{n:02}"), &off, &cam, &pals, &models, r * 2.5);
                     println!("crowd {n}: {} draws, {} triangles", cx.cr.last_stats.0, cx.cr.last_stats.1);
                 }
@@ -379,7 +582,7 @@ fn main() {
                     let aspect = w as f32 / h as f32;
                     for &n in &counts {
                         let (_, _, r) = cx.crowd(n, 0.0);
-                        let cam = cx.orbit(0.35, r * 0.8, cx.height * 0.4, 0.42, aspect);
+                        let cam = cx.orbit(0.35, r * 0.8, Vec3::new(0.0, cx.height * 0.4, 0.0), 0.42, aspect);
                         let mut times = Vec::with_capacity(frames);
                         let mut pose_ms = 0.0;
                         for f in 0..frames + 30 {
