@@ -82,7 +82,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 [[package]]
 name = "fray-session"
 version = "0.1.0"
-source = "git+https://github.com/forgesworn/fray?rev=579e215407d678cba048d44004e85557a4931075#579e215407d678cba048d44004e85557a4931075"
+source = "git+https://github.com/forgesworn/fray?rev=23f40295a596f5d9e125b93c109ec69947afaea1#23f40295a596f5d9e125b93c109ec69947afaea1"
 dependencies = [
  "serde",
  "sha2",
