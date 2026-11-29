@@ -1016,20 +1016,25 @@ impl Renderer {
         }
         for p in &scene.ostriches {
             #[cfg(feature = "characters")]
-            let (parts, eyes) = match self.chars.as_mut() {
+            let (parts, eyes, nostrich) = match self.chars.as_mut() {
                 Some(c) if nostrich_tier && !p.hide_head => {
                     let rich = c.rich_rider(p);
                     let at = c.push(p, time, rich);
-                    (crate::nostrich::extras(p, time, &at, !rich), Some(at.eyes))
+                    (crate::nostrich::extras(p, time, &at, !rich), Some(at.eyes), true)
                 }
-                _ => (ostrich_parts(p, time), None),
+                _ => (ostrich_parts(p, time), None, false),
             };
             #[cfg(not(feature = "characters"))]
-            let (parts, eyes): (_, Option<[Vec3; 2]>) = (ostrich_parts(p, time), None);
+            let (parts, eyes, nostrich): (_, Option<[Vec3; 2]>, bool) = (ostrich_parts(p, time), None, false);
             for part in parts {
                 buckets[part.mesh as usize].push(inst(part.model, lin4(part.tint0, 0.0), lin4(part.tint1, 0.0)));
             }
-            for fx in crate::ostrich::turbo_fx(p, time, Some(cam_pos)).into_iter().chain(crate::ostrich::trump_fx(p, time)) {
+            // The Nostrich's wheel effects follow its own legs, the procedural bird's follow its legs.
+            #[cfg(feature = "characters")]
+            let turbo = if nostrich { crate::nostrich::turbo_fx(p, time, Some(cam_pos)) } else { crate::ostrich::turbo_fx(p, time, Some(cam_pos)) };
+            #[cfg(not(feature = "characters"))]
+            let turbo = { let _ = nostrich; crate::ostrich::turbo_fx(p, time, Some(cam_pos)) };
+            for fx in turbo.into_iter().chain(crate::ostrich::trump_fx(p, time)) {
                 match fx {
                     crate::ostrich::Fx::Beam { from, to, width, intensity, color } => {
                         let c = lin4(color, 0.0);

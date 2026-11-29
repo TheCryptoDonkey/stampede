@@ -753,6 +753,19 @@ impl Pose {
         }
     }
 
+    /// Exaggerate `node`'s turn away from `rest` by `k` (1 leaves it as it is, 2 doubles the
+    /// angle between the rest rotation and the posed one): a longer swing for the same clip.
+    pub fn exaggerate(&mut self, rest: &Pose, node: usize, k: f32) {
+        if let (Some(l), Some(r)) = (self.local.get_mut(node), rest.local.get(node)) {
+            let delta = r.1.inverse() * l.1;
+            let (axis, mut angle) = delta.to_axis_angle();
+            if angle > std::f32::consts::PI {
+                angle -= std::f32::consts::TAU;
+            }
+            l.1 = (r.1 * Quat::from_axis_angle(axis, angle * k)).normalize();
+        }
+    }
+
     /// Replace `node`'s local rotation outright.
     pub fn set_rotation(&mut self, node: usize, q: Quat) {
         if let Some(l) = self.local.get_mut(node) {

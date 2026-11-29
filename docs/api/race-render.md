@@ -70,13 +70,19 @@ does a renderer that never loaded it: those frames are exactly the procedural on
   `Run` by `gait_phase` (one loop = two steps), `Idle` when stopped and `Jump` by `tuck`, blended by speed and
   tuck (no per-racer state). `look_back`, `bash` and the neck's reach at speed turn the neck and head bones.
 - Look: feathers take `body` (tint slot 0), the kit takes `kit` (`Kit { head, eyes, neck, cloth, colour }`;
-  `KIT_HEADS`, `KIT_EYES`, `KIT_NECKS`, `KIT_CLOTHS`, `KIT_COLOURS`; `Kit::varied(seed)` for bots).
+  `KIT_HEADS`, `KIT_EYES`, `KIT_NECKS`, `KIT_CLOTHS`, `KIT_COLOURS`; `Kit::varied(seed)` for bots: free pieces only). The scarf (neck 1), crown (head 3) and goggles (eyes 1) are sold as ostrich attire (`PAID_PIECES`, `paid_attire`, `attire_piece`, `Kit::with_attire`, `Kit::without_paid`); `Kit::default()` is free pieces only.
 - Riders: with `load_rich_rider` too, every pose with `rich_rider` set gets that glTF character on the saddle
   (`anchor_saddle` + 0.3189 Nostrich units up, scale 1.21, its `Ride` clip by gait phase), in the jockey's frame,
   so throws, tumbles and remount leaps work as for the built-in jockey; held props stay, and a jockey on foot
   keeps the built-in figure. Without it the built-in jockey sits on the same saddle. Without the Nostrich the
   rich rider is not drawn.
-- Flames, shells and laser glows follow the Nostrich; `turbo_fx` (the leg wheel) and the public
+- Run legs: the thighs swing up to twice the clip's own with speed (`leg_swing`, from 4 to 28 m/s), because
+  the clip's stance sweep is 0.66 m while the sim's stride grows to 6 m; the foot's slide over the ground
+  at 32 m/s goes from 2.7 times its sweep to 1.4 (test `nostrich_foot_slide_is_held_down_at_speed`).
+- The turbo and drift wheel effects of a Nostrich take their ghost legs and foot arcs from its own thigh,
+  leg-bend and toe bones at earlier moments of the run clip (`nostrich::turbo_fx`); the disc, ring and
+  streaks are shared with the procedural bird (`turbo_fx_with`).
+- Flames, shells and laser glows follow the Nostrich; the public
   `head_transform`, `eye_positions`, `foot_positions`, `first_person_eye` stay the procedural bird's
   (`nostrich_head` gives the drawn head and eyes).
 

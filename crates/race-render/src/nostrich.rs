@@ -53,6 +53,14 @@ const KIT_EYE_PARTS: [&str; 3] = ["", "kit_eyes_goggles", "kit_eyes_shades"];
 const KIT_NECK_PARTS: [&str; 4] = ["", "kit_neck_scarf", "kit_neck_bandana", "kit_neck_bowtie"];
 const CLOTHS: [&str; 4] = ["plain", "stripes", "checks", "zap"];
 
+/// How much longer than the clip's own the thighs swing at `speed` (1 = as authored). The Run
+/// clip's stance sweep is 0.66 m whatever the speed, while the stride the game runs it at grows
+/// to 6 m (the foot slid 2.7 times as far over the ground as it swept back at top speed); the
+/// thighs swinging up to twice as far halves that, with the feet still reaching the ground.
+fn leg_swing(speed: f32) -> f32 {
+    1.0 + smooth(4.0, 28.0, speed)
+}
+
 fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -64,6 +72,9 @@ struct Nodes {
     /// `neck_1` … `neck_6`, then `head`.
     neck: [usize; 7],
     thigh: [usize; 2],
+    /// The bend of each leg (the ostrich's "knee") and the toe.
+    tarsus: [usize; 2],
+    toe: [usize; 2],
     saddle: usize,
     eyes: usize,
 }
@@ -79,6 +90,8 @@ pub(crate) struct Assets {
     jump: Option<usize>,
     /// Rest rotation of every bird node in model space (to turn bones about model axes).
     rest_rot: Vec<Quat>,
+    /// The bird's rest pose.
+    rest: Pose,
     /// The bird's own mesh, without the kit pieces built into the rig file.
     bird_parts: u64,
     head_parts: [u64; 5],
@@ -146,6 +159,8 @@ impl Assets {
             body: node("body")?,
             neck: [node("neck_1")?, node("neck_2")?, node("neck_3")?, node("neck_4")?, node("neck_5")?, node("neck_6")?, node("head")?],
             thigh: [node("thigh_L")?, node("thigh_R")?],
+            tarsus: [node("tarsus_L")?, node("tarsus_R")?],
+            toe: [node("toe_L")?, node("toe_R")?],
             saddle: node("anchor_saddle")?,
             eyes: node("anchor_eyes")?,
         };
@@ -169,6 +184,7 @@ impl Assets {
             cloth_parts,
             saddle_top,
             rest_rot,
+            rest: bird.rest_pose(),
             nodes,
             attach,
             bird,
@@ -194,6 +210,11 @@ impl Assets {
     /// The bird's pose for `p` at scene time `time`: node transforms in model
     /// space into `world`; returns the model matrix (Nostrich model space to world).
     pub fn pose(&self, p: &OstrichPose, time: f32, pose: &mut Pose, tmp: &mut Pose, world: &mut Vec<Mat4>) -> Mat4 {
+        self.pose_swing(p, time, pose, tmp, world, None)
+    }
+
+    /// [`Self::pose`] with the leg swing factor given (`None`: from the speed).
+    fn pose_swing(&self, p: &OstrichPose, time: f32, pose: &mut Pose, tmp: &mut Pose, world: &mut Vec<Mat4>, swing: Option<f32>) -> Mat4 {
         let b = crate::ostrich::body_motion(p);
         let model = b.root * Mat4::from_scale(Vec3::splat(SCALE));
         let dur = |c: Option<usize>| c.map_or(1.0, |c| self.bird.clips[c].duration.max(1e-3));
@@ -212,6 +233,16 @@ impl Assets {
             pose.blend(tmp, jump_w);
         }
         let n = &self.nodes;
+        // A longer swing of the legs with speed, so the planted foot slides less on the ground.
+        // Not in a tucked jump, where the legs fold up under the body.
+        let k = 1.0 + (swing.unwrap_or_else(|| leg_swing(p.speed)) - 1.0) * (1.0 - jump_w);
+        if k > 1.001 {
+            for l in 0..2 {
+                for node in [n.thigh[l]] {
+                    pose.exaggerate(&self.rest, node, k);
+                }
+            }
+        }
         // Speed lean: the body pitches about the hips; the thighs keep the legs where the clip put them.
         self.turn(pose, n.body, Vec3::X, b.pitch);
         for &t in &n.thigh {
@@ -269,6 +300,33 @@ pub fn nostrich_head(p: &OstrichPose) -> Option<(Mat4, [Vec3; 2])> {
         let model = a.pose(p, 0.0, pose, tmp, world);
         a.head_and_eyes(model, world)
     }))
+}
+
+/// The turbo and drift wheel effects of `p` drawn as the Nostrich: as [`crate::ostrich::turbo_fx`],
+/// with the ghost legs and foot arcs taken from the Nostrich's own leg bones (the thigh, the
+/// bend of the leg and the toe) at earlier moments of the run clip. Empty if the bird failed to load.
+pub(crate) fn turbo_fx(p: &OstrichPose, time: f32, cam: Option<Vec3>) -> Vec<crate::ostrich::Fx> {
+    let Some(a) = assets() else { return Vec::new() };
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<(Pose, Pose, Vec<Mat4>)> = std::cell::RefCell::new((Pose::default(), Pose::default(), Vec::new()));
+    }
+    let wk = crate::ostrich::wheel_turns(p);
+    SCRATCH.with(|s| {
+        let (pose, tmp, world) = &mut *s.borrow_mut();
+        // Both legs share a lag: pose the bird once per lag, not once per leg.
+        let mut last: Option<(f32, [[Vec3; 3]; 2])> = None;
+        let mut legs = |k: usize, lag: f32| {
+            if last.map_or(true, |l| l.0 != lag) {
+                // The same moment as the legs one wheel-lag earlier in the cycle.
+                let earlier = OstrichPose { gait_phase: p.gait_phase - lag / wk, ..*p };
+                let model = a.pose(&earlier, time, pose, tmp, world);
+                let at = |n: usize| (model * world[n]).w_axis.truncate();
+                last = Some((lag, [0, 1].map(|k| [at(a.nodes.thigh[k]), at(a.nodes.tarsus[k]), at(a.nodes.toe[k])])));
+            }
+            last.unwrap().1[k]
+        };
+        crate::ostrich::turbo_fx_with(p, time, cam, &mut legs)
+    })
 }
 
 /// Decoded once and shared by every renderer the game makes.
@@ -544,5 +602,73 @@ mod tests {
             assert!(low > -0.12 && low < 0.15, "speed {speed}: lowest toe joint at {low}");
             let _ = high;
         }
+    }
+
+    /// Stance sweep of the planted foot against the ground it passes over, per speed: how far the
+    /// toe moves back along the bird while it is down (m), the ground the bird covers in that
+    /// time (m, from the sim's stride) and their ratio (1.0 is a planted foot).
+    fn slide(a: &Assets, speed: f32, swing: Option<f32>) -> (f32, f32, f32, f32, f32) {
+        let (mut pose, mut tmp, mut world) = (Pose::default(), Pose::default(), Vec::new());
+        let toe = a.bird.node_index("toe_L").unwrap();
+        const N: usize = 240;
+        let mut feet = Vec::with_capacity(N);
+        for k in 0..N {
+            let p = OstrichPose { speed, gait_phase: k as f32 / N as f32, ..OstrichPose::default() };
+            let model = a.pose_swing(&p, 0.0, &mut pose, &mut tmp, &mut world, swing);
+            let t = (model * world[toe]).w_axis;
+            feet.push((t.y, t.z));
+        }
+        let low = feet.iter().map(|f| f.0).fold(f32::MAX, f32::min);
+        let down: Vec<f32> = feet.iter().filter(|f| f.0 < low + 0.04).map(|f| f.1).collect();
+        let sweep = down.iter().cloned().fold(f32::MIN, f32::max) - down.iter().cloned().fold(f32::MAX, f32::min);
+        let stride = 1.8 + 4.2 * (speed / 32.0).clamp(0.0, 1.0);
+        let travel = stride * down.len() as f32 / N as f32;
+        let high = feet.iter().map(|f| f.0).fold(f32::MIN, f32::max);
+        (sweep, travel, travel / sweep.max(1e-3), low, high)
+    }
+
+    #[test]
+    fn nostrich_foot_slide_is_held_down_at_speed() {
+        let a = assets().unwrap();
+        for speed in [6.0f32, 12.0, 20.0, 26.0, 32.0, 38.0] {
+            let (_, _, was, _, _) = slide(a, speed, Some(1.0));
+            let (sweep, travel, ratio, low, high) = slide(a, speed, None);
+            eprintln!("speed {speed:4.1}: swing x{:.2}; sweep {sweep:.2} m over {travel:.2} m of ground, slide {ratio:.2}x (clip as authored {was:.2}x), toe y {low:.2}..{high:.2}", leg_swing(speed));
+            // From 20 m/s up the slide is at most 1.5 times the sweep (it was 2.0 to 2.7), and the toes stay clear of the ground and of the hips.
+            if speed >= 20.0 {
+                assert!(ratio < 1.5 && ratio < was * 0.75, "speed {speed}: slide {ratio} (was {was})");
+            }
+            assert!(low > -0.12 && low < 0.15 && high < 0.7, "speed {speed}: toes {low}..{high}");
+        }
+        let (mut pose, mut tmp, mut world) = (Pose::default(), Pose::default(), Vec::new());
+        let p = OstrichPose { speed: 40.0, gait_phase: 0.3, ..OstrichPose::default() };
+        let model = a.pose(&p, 0.0, &mut pose, &mut tmp, &mut world);
+        for n in ["body", "thigh_L", "shin_L", "tarsus_L", "toe_L"] {
+            let v = (model * world[a.bird.node_index(n).unwrap()]).w_axis;
+            eprintln!("{n}: y {:.2} z {:.2}", v.y, v.z);
+        }
+    }
+
+    /// The wheel effects follow the Nostrich's own legs: with a forced wheel and a camera, the glow
+    /// round each foot sits on that foot's toe, and the ghost legs start from the thigh.
+    #[test]
+    fn turbo_effects_follow_the_nostrich_legs() {
+        let a = assets().unwrap();
+        let (mut pose, mut tmp, mut world) = (Pose::default(), Pose::default(), Vec::new());
+        for gait_phase in [0.0f32, 0.3, 0.77] {
+            let p = OstrichPose { speed: 26.0, gait_phase, wheel: 1.0, ..OstrichPose::default() };
+            let model = a.pose(&p, 0.0, &mut pose, &mut tmp, &mut world);
+            let at = |n: usize| (model * world[n]).w_axis.truncate();
+            let fx = turbo_fx(&p, 0.0, Some(Vec3::new(0.0, 3.0, -8.0)));
+            assert!(!fx.is_empty());
+            for k in 0..2 {
+                let toe = at(a.nodes.toe[k]);
+                let hip = at(a.nodes.thigh[k]);
+                assert!(fx.iter().any(|f| matches!(f, crate::ostrich::Fx::Glow { pos, .. } if pos.distance(toe) < 1e-4)), "phase {gait_phase}: no foot glow on toe {k}");
+                assert!(fx.iter().any(|f| matches!(f, crate::ostrich::Fx::Beam { from, .. } if from.distance(hip) < 0.15)), "phase {gait_phase}: ghost leg {k} not at the thigh");
+            }
+        }
+        // Slow and unforced: no effect, as for the procedural bird.
+        assert!(turbo_fx(&OstrichPose { speed: 10.0, ..OstrichPose::default() }, 0.0, None).is_empty());
     }
 }

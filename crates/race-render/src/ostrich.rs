@@ -76,6 +76,12 @@ const WHEEL_STRETCH: f32 = 1.3;
 /// per second), so it reads as a blur rather than as running legs.
 const WHEEL_MIN_REVS: f32 = 5.0;
 
+/// Wheel turns per gait cycle for `p` (1 unless the wheel is forced).
+#[cfg(feature = "characters")]
+pub(crate) fn wheel_turns(p: &OstrichPose) -> f32 {
+    rig(p).wk
+}
+
 /// How many wheel turns per gait cycle. The sim advances `gait_phase` by
 /// `speed / stride` cycles a second, with the stride growing from about 1.8 m
 /// to 6 m; a whole-number multiple keeps the phase continuous across the wrap
@@ -594,6 +600,19 @@ pub(crate) enum Fx {
 /// forced wheel also gets camera-facing motion arcs, so it reads from behind.
 pub(crate) fn turbo_fx(p: &OstrichPose, time: f32, cam: Option<Vec3>) -> Vec<Fx> {
     let r = rig(p);
+    let w = |v: Vec3| (r.root * v.extend(1.0)).truncate();
+    let legs = |k: usize, lag: f32| {
+        let (ph, wph) = r.phases(k, lag);
+        leg_chain(&r, k, ph, wph).map(w)
+    };
+    turbo_fx_with(p, time, cam, &mut { legs })
+}
+
+/// The turbo wheel effects with the legs supplied by `legs(k, lag)`: leg `k`'s hip, knee and
+/// foot in world space, `lag` wheel turns behind the pose (0 = now). The procedural bird
+/// passes its own legs; the Nostrich passes its leg bones, so the ghosts trail the legs it draws.
+pub(crate) fn turbo_fx_with(p: &OstrichPose, time: f32, cam: Option<Vec3>, legs: &mut dyn FnMut(usize, f32) -> [Vec3; 3]) -> Vec<Fx> {
+    let r = rig(p);
     let tw = r.tw;
     if tw < 0.02 {
         return Vec::new();
@@ -626,24 +645,23 @@ pub(crate) fn turbo_fx(p: &OstrichPose, time: f32, cam: Option<Vec3>) -> Vec<Fx>
     };
     for &(j, a) in ghosts {
         for k in 0..2 {
-            let (ph, wph) = r.phases(k, 0.055 * j);
-            let [hip, knee, ank] = leg_chain(&r, k, ph, wph);
+            let [hip, knee, ank] = legs(k, 0.055 * j);
             out.push(Fx::Beam {
-                from: w(hip),
-                to: w(knee),
+                from: hip,
+                to: knee,
                 width: 0.17 * sc,
                 intensity: a * tw,
                 color: leg,
             });
             out.push(Fx::Beam {
-                from: w(knee),
-                to: w(ank),
+                from: knee,
+                to: ank,
                 width: 0.12 * sc,
                 intensity: a * tw * 1.1,
                 color: leg,
             });
             out.push(Fx::Glow {
-                pos: w(ank),
+                pos: ank,
                 size: 0.34 * sc,
                 alpha: 0.5 * a * tw,
                 color: leg,
@@ -707,9 +725,7 @@ pub(crate) fn turbo_fx(p: &OstrichPose, time: f32, cam: Option<Vec3>) -> Vec<Fx>
         ring(&mut out, centre, rz * 0.7, -spin * 0.8, 3, 2.0, 0.30, 1.4, hot);
         // A swirl of arcs round each foot, which is where the eye goes.
         for kk in 0..2 {
-            let (ph, wph) = r.phases(kk, 0.0);
-            let [_, _, ank] = leg_chain(&r, kk, ph, wph);
-            let foot = w(ank);
+            let [_, _, foot] = legs(kk, 0.0);
             ring(&mut out, foot, 0.7 * sc, spin * 1.3 + kk as f32 * 2.0, 3, 2.2, 0.32, 1.6, hot);
             out.push(Fx::Glow { pos: foot, size: 0.9 * sc, alpha: 0.55 * k, color: tint });
         }
