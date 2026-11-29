@@ -114,7 +114,7 @@ impl RichRiders {
             .pending
             .iter()
             .zip(&self.palettes)
-            .map(|(&(model, _), pal)| CharDraw { asset: self.handle, model, tint: [1.0; 3], palette: pal, outline: true })
+            .map(|(&(model, _), pal)| CharDraw::new(self.handle, model, pal))
             .collect();
         self.gpu.prepare(queue, &draws);
     }

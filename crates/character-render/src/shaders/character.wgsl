@@ -23,7 +23,13 @@ struct G {
 @group(0) @binding(1) var joints: texture_2d<f32>;
 @group(1) @binding(0) var base_tex: texture_2d<f32>;
 @group(1) @binding(1) var base_samp: sampler;
-@group(1) @binding(2) var<uniform> base_factor: vec4<f32>;
+// base: base-colour factor (rgb 1 when a tint slot replaces it);
+// info: x tint slot (-1 none, 0, 1), y alpha cutoff (MASK).
+struct M {
+    base: vec4<f32>,
+    info: vec4<f32>,
+};
+@group(1) @binding(2) var<uniform> mat: M;
 
 struct VIn {
     @location(0) pos: vec3<f32>,
@@ -36,7 +42,11 @@ struct VIn {
     @location(7) m1: vec4<f32>,
     @location(8) m2: vec4<f32>,
     @location(9) m3: vec4<f32>,
+    // rgb tint slot 0 (linear), w joint texture row
     @location(10) tint: vec4<f32>,
+    @location(11) color: vec4<f32>,
+    // rgb tint slot 1 (linear)
+    @location(12) tint1: vec4<f32>,
 };
 
 struct VOut {
@@ -44,7 +54,8 @@ struct VOut {
     @location(0) wpos: vec3<f32>,
     @location(1) wnrm: vec3<f32>,
     @location(2) uv: vec2<f32>,
-    @location(3) tint: vec3<f32>,
+    // rgb: COLOR_0 times the material's tint slot; a: COLOR_0 alpha
+    @location(3) tint: vec4<f32>,
 };
 
 fn joint(row: i32, j: u32) -> mat4x4<f32> {
@@ -91,15 +102,20 @@ fn vs_main(in: VIn) -> VOut {
     o.wnrm = xform_dir(m, in.nrm);
     o.clip = g.view_proj * wp;
     o.uv = in.uv;
-    o.tint = pow(max(in.tint.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+    var t = in.color.rgb;
+    if (mat.info.x > 0.5) {
+        t = t * in.tint1.rgb;
+    } else if (mat.info.x > -0.5) {
+        t = t * in.tint.rgb;
+    }
+    o.tint = vec4<f32>(t, in.color.a);
     return o;
 }
 
-@fragment
-fn fs_main(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+// Lit colour of a fragment with base colour `base`, before fog.
+fn shade(in: VOut, front: bool, base: vec3<f32>) -> vec3<f32> {
     var n = normalize(in.wnrm);
     if (!front) { n = -n; }
-    let base = textureSample(base_tex, base_samp, in.uv).rgb * base_factor.rgb * in.tint;
     let sun = normalize(g.sun_dir.xyz);
     let v = normalize(g.cam_pos.xyz - in.wpos);
     let ndl = dot(n, sun);
@@ -126,7 +142,31 @@ fn fs_main(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
         col = base * (g.sun_color.rgb * diffuse * 0.84 + hemi * 0.64 + vec3<f32>(0.045));
         col = col + base * vec3<f32>(0.075, 0.085, 0.11) * max(dot(n, v), 0.0);
     }
-    return finish(col, in.wpos);
+    return col;
+}
+
+@fragment
+fn fs_main(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let base = textureSample(base_tex, base_samp, in.uv).rgb * mat.base.rgb * in.tint.rgb;
+    return finish(shade(in, front, base), in.wpos);
+}
+
+// glTF MASK: cut out below the cutoff, otherwise opaque.
+@fragment
+fn fs_mask(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let s = textureSample(base_tex, base_samp, in.uv);
+    if (s.a * mat.base.a * in.tint.a < mat.info.y) {
+        discard;
+    }
+    return finish(shade(in, front, s.rgb * mat.base.rgb * in.tint.rgb), in.wpos);
+}
+
+// glTF BLEND: straight alpha, blended over what is drawn.
+@fragment
+fn fs_blend(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let s = textureSample(base_tex, base_samp, in.uv);
+    let c = finish(shade(in, front, s.rgb * mat.base.rgb * in.tint.rgb), in.wpos);
+    return vec4<f32>(c.rgb, clamp(s.a * mat.base.a * in.tint.a, 0.0, 1.0));
 }
 
 struct OOut {

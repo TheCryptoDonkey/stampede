@@ -235,9 +235,9 @@ impl Ctx {
     fn frame(&mut self, off: &Offscreen, cam: &Camera, pals: &[Vec<Mat4>], models: &[Placed], ground_r: f32) {
         let gm = Mat4::from_scale(Vec3::new(ground_r, 1.0, ground_r));
         let ident = [Mat4::IDENTITY];
-        let mut draws = vec![CharDraw { asset: self.ground, model: gm, tint: [1.0; 3], palette: &ident, outline: false }];
+        let mut draws = vec![CharDraw { outline: false, ..CharDraw::new(self.ground, gm, &ident) }];
         for (p, (m, tint)) in pals.iter().zip(models) {
-            draws.push(CharDraw { asset: 0, model: *m, tint: *tint, palette: p, outline: true });
+            draws.push(CharDraw { tints: [*tint; 2], ..CharDraw::new(0, *m, p) });
         }
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         let sun = Vec3::new(0.45, 0.8, 0.55);

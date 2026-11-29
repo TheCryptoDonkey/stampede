@@ -36,6 +36,8 @@ pub struct SkinVertex {
     pub uv: [f32; 2],
     pub joints: [u16; 4],
     pub weights: [f32; 4],
+    /// glTF `COLOR_0` (linear RGBA), multiplied into the base colour; white when absent.
+    pub color: [f32; 4],
 }
 
 #[derive(Clone, Debug)]
@@ -43,14 +45,52 @@ pub struct Prim {
     pub first: u32,
     pub count: u32,
     pub material: usize,
+    /// Index into [`CharacterAsset::parts`]: the mesh node this primitive belongs to.
+    pub part: usize,
+}
+
+/// glTF `alphaMode`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AlphaMode {
+    /// Alpha ignored (the default).
+    Opaque,
+    /// Fragments with alpha under the cutoff are discarded; no outline.
+    Mask(f32),
+    /// Blended after every opaque draw, back to front by instance, without
+    /// depth writes or outline.
+    Blend,
 }
 
 #[derive(Clone, Debug)]
 pub struct Material {
+    /// The glTF material name, if any (tint slots are assigned by name).
+    pub name: Option<String>,
     pub base: [f32; 4],
     pub texture: Option<usize>,
     pub double_sided: bool,
+    pub alpha: AlphaMode,
+    /// Which of a draw's [`CharDraw::tints`] replaces this material's base-colour
+    /// factor (RGB; alpha is kept), or `None` to keep the factor. Set it with
+    /// [`CharacterAsset::assign_tint_slots`] before [`CharacterRenderer::load`].
+    pub tint_slot: Option<usize>,
 }
+
+/// A mesh node: the unit [`CharDraw::parts`] selects. A kit file holds one per piece.
+#[derive(Clone, Debug)]
+pub struct Part {
+    /// The node's name (else the mesh's, else `part<k>`).
+    pub name: String,
+    /// The node index (for [`CharacterAsset::node_name`] and the like).
+    pub node: usize,
+    /// Skinned (deformed by joints) or rigid (moved by its own palette entry).
+    pub skinned: bool,
+}
+
+/// How many tint slots a draw carries.
+pub const TINT_SLOTS: usize = 2;
+
+/// [`CharDraw::parts`] that selects every part.
+pub const ALL_PARTS: u64 = !0;
 
 #[derive(Clone)]
 pub struct Image {
@@ -105,6 +145,8 @@ pub struct CharacterAsset {
     pub indices: Vec<u32>,
     pub prims: Vec<Prim>,
     pub materials: Vec<Material>,
+    /// Mesh nodes in draw order; a primitive's `part` indexes this.
+    pub parts: Vec<Part>,
     pub images: Vec<Image>,
     nodes: Vec<Node>,
     /// Parents before children.
@@ -241,6 +283,7 @@ impl CharacterAsset {
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
         let mut prims = Vec::new();
+        let mut parts = Vec::new();
         let mut raw_min = Vec3::splat(f32::MAX);
         let mut raw_max = Vec3::splat(f32::MIN);
         for &ni in &order {
@@ -253,6 +296,9 @@ impl CharacterAsset {
                     (palette.len() - 1, false)
                 }
             };
+            let part = parts.len();
+            let name = node.name().or(mesh.name()).map(str::to_string).unwrap_or_else(|| format!("part{part}"));
+            parts.push(Part { name, node: ni, skinned });
             for p in mesh.primitives() {
                 if p.mode() != gltf::mesh::Mode::Triangles {
                     continue;
@@ -275,6 +321,7 @@ impl CharacterAsset {
                     None => smooth_normals(&pos, &local_idx),
                 };
                 let uv: Vec<[f32; 2]> = r.read_tex_coords(0).map(|t| t.into_f32().collect()).unwrap_or_else(|| vec![[0.0; 2]; pos.len()]);
+                let col: Vec<[f32; 4]> = r.read_colors(0).map(|c| c.into_rgba_f32().collect()).unwrap_or_else(|| vec![[1.0; 4]; pos.len()]);
                 let (jn, wt): (Vec<[u16; 4]>, Vec<[f32; 4]>) = if skinned {
                     (
                         r.read_joints(0).map(|j| j.into_u16().collect()).unwrap_or_else(|| vec![[0; 4]; pos.len()]),
@@ -295,11 +342,12 @@ impl CharacterAsset {
                         uv: uv[i],
                         joints: j,
                         weights: w.map(|x| x / sum),
+                        color: col.get(i).copied().unwrap_or([1.0; 4]),
                     });
                 }
                 let first = indices.len() as u32;
                 indices.extend(local_idx.iter().map(|i| i + v0));
-                prims.push(Prim { first, count: local_idx.len() as u32, material: p.material().index().unwrap_or(0) });
+                prims.push(Prim { first, count: local_idx.len() as u32, material: p.material().index().unwrap_or(0), part });
             }
         }
         if vertices.is_empty() {
@@ -321,11 +369,23 @@ impl CharacterAsset {
             .materials()
             .map(|m| {
                 let pbr = m.pbr_metallic_roughness();
-                Material { base: pbr.base_color_factor(), texture: pbr.base_color_texture().map(|t| t.texture().source().index()), double_sided: m.double_sided() }
+                let alpha = match m.alpha_mode() {
+                    gltf::material::AlphaMode::Opaque => AlphaMode::Opaque,
+                    gltf::material::AlphaMode::Mask => AlphaMode::Mask(m.alpha_cutoff().unwrap_or(0.5)),
+                    gltf::material::AlphaMode::Blend => AlphaMode::Blend,
+                };
+                Material {
+                    name: m.name().map(str::to_string),
+                    base: pbr.base_color_factor(),
+                    texture: pbr.base_color_texture().map(|t| t.texture().source().index()),
+                    double_sided: m.double_sided(),
+                    alpha,
+                    tint_slot: None,
+                }
             })
             .collect();
         if materials.is_empty() {
-            materials.push(Material { base: [0.8, 0.8, 0.8, 1.0], texture: None, double_sided: false });
+            materials.push(Material { name: None, base: [0.8, 0.8, 0.8, 1.0], texture: None, double_sided: false, alpha: AlphaMode::Opaque, tint_slot: None });
         }
         // Only base-colour images are decoded into RGBA and uploaded; the others
         // (normal, metal/rough, emissive) are unused.
@@ -383,6 +443,7 @@ impl CharacterAsset {
             indices,
             prims,
             materials,
+            parts,
             images: imgs,
             nodes,
             order,
@@ -446,13 +507,31 @@ impl CharacterAsset {
     }
 
     /// Joint palette for `clip` at time `t` (looped). `None` = the authored rest pose.
+    /// The whole chain in one call: [`sample`](Self::sample), [`model_space`](Self::model_space),
+    /// [`palette_from`](Self::palette_from).
     pub fn pose(&self, clip: Option<usize>, t: f32, out: &mut Vec<Mat4>) {
-        let mut local: Vec<(Vec3, Quat, Vec3)> = self.nodes.iter().map(|n| (n.t, n.r, n.s)).collect();
+        let mut local = Pose::default();
+        self.sample(clip, t, &mut local);
+        let mut global = Vec::new();
+        self.model_space(&local, &mut global);
+        self.palette_from(&global, out);
+    }
+
+    /// The authored rest pose: every node's own translation, rotation and scale.
+    pub fn rest_pose(&self) -> Pose {
+        Pose { local: self.nodes.iter().map(|n| (n.t, n.r, n.s)).collect() }
+    }
+
+    /// Local transforms of every node for `clip` at time `t` seconds (looped);
+    /// `None` is the rest pose. Nodes the clip does not animate keep their rest values.
+    pub fn sample(&self, clip: Option<usize>, t: f32, out: &mut Pose) {
+        out.local.clear();
+        out.local.extend(self.nodes.iter().map(|n| (n.t, n.r, n.s)));
         if let Some(c) = clip.and_then(|c| self.clips.get(c)) {
             let t = t.rem_euclid(c.duration);
             for ch in &c.channels {
                 let v = sample(ch, t);
-                let l = &mut local[ch.node];
+                let l = &mut out.local[ch.node];
                 match ch.prop {
                     Prop::T => l.0 = v.truncate(),
                     Prop::S => l.2 = v.truncate(),
@@ -460,23 +539,136 @@ impl CharacterAsset {
                 }
             }
         }
-        let mut global = vec![Mat4::IDENTITY; self.nodes.len()];
+    }
+
+    /// Model-space transform of every node (indexed by node) under `pose`:
+    /// the asset's own glTF space, before [`fit`](Self::fit) and any instance matrix.
+    pub fn model_space(&self, pose: &Pose, out: &mut Vec<Mat4>) {
+        out.clear();
+        out.resize(self.nodes.len(), Mat4::IDENTITY);
         for &i in &self.order {
-            let (t, r, s) = local[i];
+            let (t, r, s) = pose.local.get(i).copied().unwrap_or((self.nodes[i].t, self.nodes[i].r, self.nodes[i].s));
             let m = Mat4::from_scale_rotation_translation(s, r, t);
-            global[i] = match self.nodes[i].parent {
-                Some(p) => global[p] * m,
+            out[i] = match self.nodes[i].parent {
+                Some(p) => out[p] * m,
                 None => m,
             };
         }
+    }
+
+    /// The joint palette (what [`CharDraw::palette`] takes) from the model-space
+    /// node transforms of [`model_space`](Self::model_space).
+    pub fn palette_from(&self, model_space: &[Mat4], out: &mut Vec<Mat4>) {
         out.clear();
-        out.extend(self.palette.iter().map(|(n, ibm)| global[*n] * *ibm));
+        out.extend(self.palette.iter().map(|(n, ibm)| model_space[*n] * *ibm));
+    }
+
+    /// Model-space transform of one node under `pose`. For many nodes, or a node
+    /// and the palette, call [`model_space`](Self::model_space) once instead.
+    pub fn node_transform(&self, pose: &Pose, node: usize) -> Mat4 {
+        let mut chain = Vec::new();
+        let mut n = Some(node);
+        while let Some(i) = n {
+            chain.push(i);
+            n = self.nodes[i].parent;
+        }
+        let mut m = Mat4::IDENTITY;
+        for (k, &i) in chain.iter().rev().enumerate() {
+            let (t, r, s) = pose.local[i];
+            let l = Mat4::from_scale_rotation_translation(s, r, t);
+            m = if k == 0 { l } else { m * l };
+        }
+        m
+    }
+
+    /// The node called `name`, for [`Pose`] overrides and [`node_transform`](Self::node_transform).
+    pub fn node_index(&self, name: &str) -> Option<usize> {
+        self.nodes.iter().position(|n| n.name.as_deref() == Some(name))
+    }
+
+    pub fn node_name(&self, node: usize) -> Option<&str> {
+        self.nodes.get(node).and_then(|n| n.name.as_deref())
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// The node's parent, if it has one.
+    pub fn node_parent(&self, node: usize) -> Option<usize> {
+        self.nodes.get(node).and_then(|n| n.parent)
+    }
+
+    /// The part (mesh node) called `name`.
+    pub fn part_index(&self, name: &str) -> Option<usize> {
+        self.parts.iter().position(|p| p.name == name)
+    }
+
+    /// A [`CharDraw::parts`] mask selecting the named parts. Unknown names are
+    /// skipped; check with [`part_index`](Self::part_index) if that matters. Only
+    /// the first 64 parts can be left out: any part past 64 is always drawn.
+    pub fn part_mask(&self, names: &[&str]) -> u64 {
+        names.iter().filter_map(|n| self.part_index(n)).filter(|&i| i < 64).fold(0, |m, i| m | 1 << i)
+    }
+
+    /// Give materials a tint slot by name: `slot(name)` returns the slot
+    /// (below [`TINT_SLOTS`]) or `None` to leave the material untinted. Materials
+    /// without a name are never tinted. Call before [`CharacterRenderer::load`];
+    /// returns how many materials got a slot.
+    pub fn assign_tint_slots(&mut self, slot: impl Fn(&str) -> Option<usize>) -> usize {
+        let mut n = 0;
+        for m in &mut self.materials {
+            m.tint_slot = m.name.as_deref().and_then(&slot).filter(|&s| s < TINT_SLOTS);
+            n += m.tint_slot.is_some() as usize;
+        }
+        n
+    }
+
+    /// Drive this asset (a kit: rigid pieces and skinned pieces such as a scarf)
+    /// from `host`'s pose, so one draw of it with the host's instance matrix
+    /// follows the host's animated bones. See [`Attachment`] for the matching rules.
+    /// `anchors` names a host node for rigid parts: (part name, host node name).
+    pub fn attach_to(&self, host: &CharacterAsset, anchors: &[(&str, &str)]) -> Attachment {
+        let mut src = Vec::with_capacity(self.palette.len());
+        let mut unmatched = Vec::new();
+        let mut rest = Vec::new();
+        self.model_space(&self.rest_pose(), &mut rest);
+        let rigid: HashMap<usize, &Part> = self.parts.iter().filter(|p| !p.skinned).map(|p| (p.node, p)).collect();
+        for &(n, ibm) in &self.palette {
+            let name = self.nodes[n].name.as_deref();
+            let own = AttachSrc::Own(rest[n] * ibm);
+            let s = match rigid.get(&n) {
+                // A rigid piece: its own transform, in its anchor's (or parent's) space.
+                Some(part) => {
+                    let nd = &self.nodes[n];
+                    let local = Mat4::from_scale_rotation_translation(nd.s, nd.r, nd.t);
+                    let anchor = anchors.iter().find(|(p, _)| *p == part.name).map(|(_, a)| *a).or_else(|| nd.parent.and_then(|p| self.nodes[p].name.as_deref()));
+                    match anchor.and_then(|a| host.node_index(a)) {
+                        Some(h) => AttachSrc::Host(h, local),
+                        None => {
+                            unmatched.push(part.name.clone());
+                            own
+                        }
+                    }
+                }
+                // A skin joint: the host's node of the same name, this asset's inverse bind.
+                None => match name.and_then(|nm| host.node_index(nm)) {
+                    Some(h) => AttachSrc::Host(h, ibm),
+                    None => {
+                        unmatched.push(name.unwrap_or("?").to_string());
+                        own
+                    }
+                },
+            };
+            src.push(s);
+        }
+        Attachment { src, unmatched }
     }
 
     /// A flat disc on y = 0 (one rigid joint, untextured): the ground plane.
     pub fn ground_disc(radius: f32, color: [f32; 3]) -> CharacterAsset {
         let seg = 48;
-        let mut vertices = vec![SkinVertex { pos: [0.0; 3], nrm: [0.0, 1.0, 0.0], onrm: [0.0, 1.0, 0.0], uv: [0.0; 2], joints: [0; 4], weights: [1.0, 0.0, 0.0, 0.0] }];
+        let mut vertices = vec![SkinVertex { pos: [0.0; 3], nrm: [0.0, 1.0, 0.0], onrm: [0.0, 1.0, 0.0], uv: [0.0; 2], joints: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], color: [1.0; 4] }];
         let mut indices = Vec::new();
         for i in 0..seg {
             let a = i as f32 / seg as f32 * std::f32::consts::TAU;
@@ -488,8 +680,9 @@ impl CharacterAsset {
         CharacterAsset {
             vertices,
             indices,
-            prims: vec![Prim { first: 0, count, material: 0 }],
-            materials: vec![Material { base: [color[0], color[1], color[2], 1.0], texture: None, double_sided: false }],
+            prims: vec![Prim { first: 0, count, material: 0, part: 0 }],
+            materials: vec![Material { name: None, base: [color[0], color[1], color[2], 1.0], texture: None, double_sided: false, alpha: AlphaMode::Opaque, tint_slot: None }],
+            parts: vec![Part { name: "ground".into(), node: 0, skinned: false }],
             images: Vec::new(),
             nodes: vec![Node { name: None, parent: None, t: Vec3::ZERO, r: Quat::IDENTITY, s: Vec3::ONE }],
             order: vec![0],
@@ -501,6 +694,109 @@ impl CharacterAsset {
             rest_bounds: (Vec3::ZERO, Vec3::ZERO),
             raw_bounds: (Vec3::ZERO, Vec3::ZERO),
         }
+    }
+}
+
+/// Local (parent-relative) translation, rotation and scale of every node of
+/// one asset: a clip sampled at a time ([`CharacterAsset::sample`]), then
+/// optionally blended with another and given game-driven rotations, then turned
+/// into a palette ([`CharacterAsset::model_space`], [`CharacterAsset::palette_from`]).
+/// Indexed by node ([`CharacterAsset::node_index`]).
+#[derive(Clone, Debug, Default)]
+pub struct Pose {
+    local: Vec<(Vec3, Quat, Vec3)>,
+}
+
+impl Pose {
+    pub fn len(&self) -> usize {
+        self.local.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.local.is_empty()
+    }
+
+    /// Move this pose towards `other` by `w` (0 keeps this pose, 1 gives `other`):
+    /// translation and scale linearly, rotation by the shorter slerp. For a
+    /// crossfade, sample the outgoing and incoming clips and blend by the fade.
+    /// Both must come from the same asset.
+    pub fn blend(&mut self, other: &Pose, w: f32) {
+        let w = w.clamp(0.0, 1.0);
+        for (a, b) in self.local.iter_mut().zip(&other.local) {
+            a.0 = a.0.lerp(b.0, w);
+            a.2 = a.2.lerp(b.2, w);
+            let rb = if a.1.dot(b.1) < 0.0 { -b.1 } else { b.1 };
+            a.1 = a.1.slerp(rb, w).normalize();
+        }
+    }
+
+    /// Add a rotation to `node` on top of what the clip gave it, in the node's
+    /// own local axes (applied after the clip's rotation): the game's neck and
+    /// head turns. Repeated calls accumulate.
+    pub fn rotate(&mut self, node: usize, q: Quat) {
+        if let Some(l) = self.local.get_mut(node) {
+            l.1 = (l.1 * q).normalize();
+        }
+    }
+
+    /// Replace `node`'s local rotation outright.
+    pub fn set_rotation(&mut self, node: usize, q: Quat) {
+        if let Some(l) = self.local.get_mut(node) {
+            l.1 = q.normalize();
+        }
+    }
+
+    /// Replace `node`'s local translation.
+    pub fn set_translation(&mut self, node: usize, t: Vec3) {
+        if let Some(l) = self.local.get_mut(node) {
+            l.0 = t;
+        }
+    }
+
+    /// `node`'s local (translation, rotation, scale).
+    pub fn local(&self, node: usize) -> Option<(Vec3, Quat, Vec3)> {
+        self.local.get(node).copied()
+    }
+}
+
+#[derive(Clone, Debug)]
+enum AttachSrc {
+    /// host model-space node transform times this matrix
+    Host(usize, Mat4),
+    /// a fixed matrix (unmatched: the attached asset's own rest pose)
+    Own(Mat4),
+}
+
+/// Built once by [`CharacterAsset::attach_to`]: how an attached asset's palette
+/// is made from its host's pose. Per palette entry of the attached asset:
+///
+/// - a **skin joint** takes the host node with the same name, times the
+///   attached asset's own inverse bind matrix. So a skinned piece (a scarf)
+///   must be bound to a skeleton with the host's joint names and rest pose
+///   (the same bind), including any parents above the root joint;
+/// - a **rigid part** (an unskinned mesh node) takes a host node times the
+///   part's own local transform: the anchor named for the part in `anchors`,
+///   else the host node named like the part's parent in its own file. So a
+///   rigid piece is authored in its anchor's local space, either at the file's
+///   root (and named in `anchors`) or under an empty named like the anchor;
+/// - anything unmatched keeps the attached asset's own rest pose and is listed
+///   in [`unmatched`](Self::unmatched).
+#[derive(Clone, Debug)]
+pub struct Attachment {
+    src: Vec<AttachSrc>,
+    /// Joints and rigid parts that found no host node.
+    pub unmatched: Vec<String>,
+}
+
+impl Attachment {
+    /// The attached asset's palette for a host pose, from the host's
+    /// [`CharacterAsset::model_space`]. Draw it with the host's instance matrix.
+    pub fn palette(&self, host_model_space: &[Mat4], out: &mut Vec<Mat4>) {
+        out.clear();
+        out.extend(self.src.iter().map(|s| match *s {
+            AttachSrc::Host(h, m) => host_model_space.get(h).map_or(m, |g| *g * m),
+            AttachSrc::Own(m) => m,
+        }));
     }
 }
 
@@ -531,7 +827,7 @@ fn sample(ch: &Channel, t: f32) -> Vec4 {
 // ------------------------------------------------------------------ GPU ----
 
 const JOINT_TEX_W: u32 = 4 * 256; // up to 256 joints per character
-const MAX_INST: u32 = 256; // rows of the joint texture
+const MAX_INST: u32 = 256; // default rows of the joint texture
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -555,8 +851,19 @@ struct Globals {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Inst {
     m: [[f32; 4]; 4],
-    /// rgb tint (sRGB multiplier), w = joint texture row.
+    /// rgb tint slot 0 (linear), w = joint texture row.
     tint: [f32; 4],
+    /// rgb tint slot 1 (linear), w unused.
+    tint1: [f32; 4],
+}
+
+/// A material's uniform: base-colour factor (RGB 1 when a tint slot replaces
+/// it) and x = tint slot (-1: none), y = alpha cutoff.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct MatU {
+    base: [f32; 4],
+    info: [f32; 4],
 }
 
 /// Look settings.
@@ -615,17 +922,41 @@ impl CharView {
 /// One instance to draw this frame.
 pub struct CharDraw<'a> {
     pub asset: usize,
+    /// Asset model space to world (usually your placement times [`CharacterAsset::fit`]).
     pub model: Mat4,
-    pub tint: [f32; 3],
+    /// Linear RGB per tint slot. A material with a slot
+    /// ([`CharacterAsset::assign_tint_slots`]) uses its slot's colour in place
+    /// of its base-colour factor; other materials ignore these.
+    pub tints: [[f32; 3]; TINT_SLOTS],
+    /// Joint palette, from [`CharacterAsset::pose`] or [`CharacterAsset::palette_from`]
+    /// (or [`Attachment::palette`] for a kit).
     pub palette: &'a [Mat4],
     pub outline: bool,
+    /// Which parts to draw: bit k is [`CharacterAsset::parts`]`[k]` ([`CharacterAsset::part_mask`]).
+    /// [`ALL_PARTS`] draws everything.
+    pub parts: u64,
+}
+
+impl<'a> CharDraw<'a> {
+    /// Every part, outlined, white tints.
+    pub fn new(asset: usize, model: Mat4, palette: &'a [Mat4]) -> CharDraw<'a> {
+        CharDraw { asset, model, tints: [[1.0; 3]; TINT_SLOTS], palette, outline: true, parts: ALL_PARTS }
+    }
 }
 
 struct GpuPrim {
     first: u32,
     count: u32,
     double_sided: bool,
+    alpha: AlphaMode,
+    part: usize,
     bg: wgpu::BindGroup,
+}
+
+impl GpuPrim {
+    fn selected(&self, parts: u64) -> bool {
+        self.part >= 64 || parts >> self.part & 1 == 1
+    }
 }
 
 struct GpuAsset {
@@ -638,13 +969,19 @@ struct Pipes {
     samples: u32,
     lit: wgpu::RenderPipeline,
     lit_ds: wgpu::RenderPipeline,
+    mask: wgpu::RenderPipeline,
+    mask_ds: wgpu::RenderPipeline,
+    blend: wgpu::RenderPipeline,
+    blend_ds: wgpu::RenderPipeline,
     outline: wgpu::RenderPipeline,
 }
 
-/// A run of adjacent instances of one asset: one draw per primitive.
+/// A run of adjacent instances of one asset with the same outline and parts:
+/// one draw per primitive.
 struct Run {
     asset: usize,
     outline: bool,
+    parts: u64,
     first: u32,
     end: u32,
 }
@@ -675,8 +1012,14 @@ pub struct CharacterRenderer {
     sampler: wgpu::Sampler,
     white: wgpu::TextureView,
     inst: wgpu::Buffer,
+    /// Joint texture rows and instance slots: the most instances per frame.
+    capacity: u32,
     assets: Vec<GpuAsset>,
     runs: Vec<Run>,
+    /// This frame's instance origins (for sorting blended primitives).
+    inst_pos: Vec<Vec3>,
+    /// Each view's camera position, kept for the back-to-front sort.
+    view_cam: Vec<std::cell::Cell<Vec3>>,
     targets: Option<Targets>,
     pub look: CharLook,
     joint_scratch: Vec<f32>,
@@ -685,8 +1028,9 @@ pub struct CharacterRenderer {
 }
 
 fn vlayout() -> [wgpu::VertexBufferLayout<'static>; 2] {
-    const V: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 4 => Uint16x4, 5 => Float32x4];
-    const I: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4];
+    // 13 of the 16 attributes GLES 3 guarantees.
+    const V: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 4 => Uint16x4, 5 => Float32x4, 11 => Float32x4];
+    const I: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4, 12 => Float32x4];
     [
         wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<SkinVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &V },
         wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Inst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &I },
@@ -705,7 +1049,16 @@ fn mips(img: &Image) -> Vec<Image> {
 impl CharacterRenderer {
     /// `format` and `depth_format` are those of the passes it will draw into;
     /// `views` is how many differently-placed cameras a frame may use (main, mirror, ...).
+    /// Room for [`Self::MAX_INSTANCES`] instances a frame.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, depth_format: wgpu::TextureFormat, views: usize) -> CharacterRenderer {
+        Self::with_capacity(device, queue, format, depth_format, views, MAX_INST as usize)
+    }
+
+    /// As [`new`](Self::new), with room for `instances` instances a frame (one
+    /// joint-texture row of 16 KB each; capped by the device's largest 2D texture).
+    /// A rider, a bird and its kit are three instances.
+    pub fn with_capacity(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, depth_format: wgpu::TextureFormat, views: usize, instances: usize) -> CharacterRenderer {
+        let capacity = (instances.max(1) as u32).min(device.limits().max_texture_dimension_2d);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("char_shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/character.wgsl").into()),
@@ -752,7 +1105,7 @@ impl CharacterRenderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                     count: None,
                 },
@@ -765,7 +1118,7 @@ impl CharacterRenderer {
         });
         let joint_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("char_joints"),
-            size: wgpu::Extent3d { width: JOINT_TEX_W, height: MAX_INST, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d { width: JOINT_TEX_W, height: capacity, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -808,7 +1161,7 @@ impl CharacterRenderer {
         });
         let inst = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("char_inst"),
-            size: (std::mem::size_of::<Inst>() as u32 * MAX_INST) as u64,
+            size: (std::mem::size_of::<Inst>() as u32 * capacity) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -841,8 +1194,11 @@ impl CharacterRenderer {
             sampler,
             white,
             inst,
+            capacity,
             assets: Vec::new(),
             runs: Vec::new(),
+            inst_pos: Vec::new(),
+            view_cam: (0..views.max(1)).map(|_| std::cell::Cell::new(Vec3::ZERO)).collect(),
             targets: None,
             look: CharLook::default(),
             joint_scratch: Vec::new(),
@@ -855,7 +1211,7 @@ impl CharacterRenderer {
         if self.pipes.iter().any(|p| p.samples == samples) {
             return;
         }
-        let mk = |label: &str, vs: &str, fs: &str, cull: Option<wgpu::Face>| {
+        let mk = |label: &str, vs: &str, fs: &str, cull: Option<wgpu::Face>, blend: bool| {
             let buffers = vlayout();
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -865,12 +1221,16 @@ impl CharacterRenderer {
                     module: &self.module,
                     entry_point: Some(fs),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format: self.format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: self.format,
+                        blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
                 }),
                 primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: cull, ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: self.depth_format,
-                    depth_write_enabled: Some(true),
+                    depth_write_enabled: Some(!blend),
                     depth_compare: Some(wgpu::CompareFunction::Less),
                     stencil: Default::default(),
                     bias: Default::default(),
@@ -882,9 +1242,13 @@ impl CharacterRenderer {
         };
         let p = Pipes {
             samples,
-            lit: mk("char_lit", "vs_main", "fs_main", Some(wgpu::Face::Back)),
-            lit_ds: mk("char_lit_ds", "vs_main", "fs_main", None),
-            outline: mk("char_outline", "vs_outline", "fs_outline", Some(wgpu::Face::Front)),
+            lit: mk("char_lit", "vs_main", "fs_main", Some(wgpu::Face::Back), false),
+            lit_ds: mk("char_lit_ds", "vs_main", "fs_main", None, false),
+            mask: mk("char_mask", "vs_main", "fs_mask", Some(wgpu::Face::Back), false),
+            mask_ds: mk("char_mask_ds", "vs_main", "fs_mask", None, false),
+            blend: mk("char_blend", "vs_main", "fs_blend", Some(wgpu::Face::Back), true),
+            blend_ds: mk("char_blend_ds", "vs_main", "fs_blend", None, true),
+            outline: mk("char_outline", "vs_outline", "fs_outline", Some(wgpu::Face::Front), false),
         };
         self.pipes.push(p);
     }
@@ -932,9 +1296,16 @@ impl CharacterRenderer {
             .iter()
             .map(|p| {
                 let m = &a.materials[p.material.min(a.materials.len() - 1)];
+                let slot = m.tint_slot.filter(|&s| s < TINT_SLOTS);
+                let mut base = m.base;
+                if slot.is_some() {
+                    base[..3].copy_from_slice(&[1.0; 3]);
+                }
+                let cutoff = if let AlphaMode::Mask(c) = m.alpha { c } else { 0.0 };
+                let u = MatU { base, info: [slot.map_or(-1.0, |s| s as f32), cutoff, 0.0, 0.0] };
                 let ub = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("char_mat"),
-                    contents: bytemuck::cast_slice(&m.base),
+                    contents: bytemuck::bytes_of(&u),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
                 let view = m.texture.and_then(|t| views.get(t)).unwrap_or(&self.white);
@@ -947,7 +1318,7 @@ impl CharacterRenderer {
                         wgpu::BindGroupEntry { binding: 2, resource: ub.as_entire_binding() },
                     ],
                 });
-                GpuPrim { first: p.first, count: p.count, double_sided: m.double_sided, bg }
+                GpuPrim { first: p.first, count: p.count, double_sided: m.double_sided, alpha: m.alpha, part: p.part, bg }
             })
             .collect();
         assert!(a.joint_count() * 4 <= JOINT_TEX_W as usize, "too many joints");
@@ -955,15 +1326,22 @@ impl CharacterRenderer {
         self.assets.len() - 1
     }
 
-    /// The most instances one frame can draw.
+    /// The most instances one frame can draw with [`new`](Self::new).
     pub const MAX_INSTANCES: usize = MAX_INST as usize;
 
+    /// The most instances one frame can draw with this renderer.
+    pub fn capacity(&self) -> usize {
+        self.capacity as usize
+    }
+
     /// Upload this frame's instances and joint palettes (once per frame, for
-    /// every view). Instances of the same asset that are adjacent in `draws`
-    /// share one draw per primitive. Extra draws past [`Self::MAX_INSTANCES`] are dropped.
+    /// every view). Instances of the same asset, outline and parts that are
+    /// adjacent in `draws` share one draw per primitive. Extra draws past
+    /// [`capacity`](Self::capacity) are dropped.
     pub fn prepare(&mut self, queue: &wgpu::Queue, draws: &[CharDraw<'_>]) {
-        let draws = &draws[..draws.len().min(MAX_INST as usize)];
+        let draws = &draws[..draws.len().min(self.capacity as usize)];
         self.runs.clear();
+        self.inst_pos.clear();
         if draws.is_empty() {
             return;
         }
@@ -977,8 +1355,9 @@ impl CharacterRenderer {
             for (j, m) in d.palette.iter().take(width as usize / 4).enumerate() {
                 self.joint_scratch[o + j * 16..o + j * 16 + 16].copy_from_slice(&m.to_cols_array());
             }
-            let t = d.tint;
-            insts.push(Inst { m: d.model.to_cols_array_2d(), tint: [t[0], t[1], t[2], row as f32] });
+            let [t0, t1] = d.tints;
+            insts.push(Inst { m: d.model.to_cols_array_2d(), tint: [t0[0], t0[1], t0[2], row as f32], tint1: [t1[0], t1[1], t1[2], 0.0] });
+            self.inst_pos.push(d.model.w_axis.truncate());
         }
         queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &self.joint_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
@@ -990,10 +1369,10 @@ impl CharacterRenderer {
         let mut i = 0;
         while i < draws.len() {
             let mut j = i + 1;
-            while j < draws.len() && draws[j].asset == draws[i].asset && draws[j].outline == draws[i].outline {
+            while j < draws.len() && draws[j].asset == draws[i].asset && draws[j].outline == draws[i].outline && draws[j].parts == draws[i].parts {
                 j += 1;
             }
-            self.runs.push(Run { asset: draws[i].asset, outline: draws[i].outline, first: i as u32, end: j as u32 });
+            self.runs.push(Run { asset: draws[i].asset, outline: draws[i].outline, parts: draws[i].parts, first: i as u32, end: j as u32 });
             i = j;
         }
     }
@@ -1014,13 +1393,25 @@ impl CharacterRenderer {
             fog: [v.fog_color[0], v.fog_color[1], v.fog_color[2], v.fog_density.max(0.0)],
             misc: [if v.encode_gamma { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
         };
-        queue.write_buffer(&self.globals[view.min(self.globals.len() - 1)], 0, bytemuck::bytes_of(&g));
+        let view = view.min(self.globals.len() - 1);
+        queue.write_buffer(&self.globals[view], 0, bytemuck::bytes_of(&g));
+        self.view_cam[view].set(v.cam_pos);
     }
 
-    /// Record the prepared instances into `pass` as seen from `view`. The pass
-    /// must have `samples` samples ([`ensure_samples`](Self::ensure_samples) first)
-    /// and this renderer's colour and depth formats. Returns (draw calls, triangles).
+    /// Record the prepared instances into `pass` as seen from `view`: the
+    /// opaque and masked primitives ([`draw_opaque`](Self::draw_opaque)), then
+    /// the blended ones ([`draw_blended`](Self::draw_blended)). The pass must have
+    /// `samples` samples ([`ensure_samples`](Self::ensure_samples) first) and this
+    /// renderer's colour and depth formats. Returns (draw calls, triangles).
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, view: usize, samples: u32) -> (u32, u64) {
+        let (c0, t0) = self.draw_opaque(pass, view, samples);
+        let (c1, t1) = self.draw_blended(pass, view, samples);
+        (c0 + c1, t0 + t1)
+    }
+
+    /// Opaque and masked primitives and the outlines: depth tested and written,
+    /// one draw per primitive per run of instances.
+    pub fn draw_opaque(&self, pass: &mut wgpu::RenderPass<'_>, view: usize, samples: u32) -> (u32, u64) {
         let Some(pipes) = self.pipes.iter().find(|p| p.samples == samples) else { return (0, 0) };
         if self.runs.is_empty() {
             return (0, 0);
@@ -1034,8 +1425,15 @@ impl CharacterRenderer {
             pass.set_vertex_buffer(1, self.inst.slice(run.first as u64 * isz..run.end as u64 * isz));
             pass.set_index_buffer(ga.ib.slice(..), wgpu::IndexFormat::Uint32);
             let n = run.end - run.first;
-            for p in &ga.prims {
-                pass.set_pipeline(if p.double_sided { &pipes.lit_ds } else { &pipes.lit });
+            for p in ga.prims.iter().filter(|p| p.selected(run.parts)) {
+                let pipe = match (p.alpha, p.double_sided) {
+                    (AlphaMode::Blend, _) => continue,
+                    (AlphaMode::Opaque, false) => &pipes.lit,
+                    (AlphaMode::Opaque, true) => &pipes.lit_ds,
+                    (AlphaMode::Mask(_), false) => &pipes.mask,
+                    (AlphaMode::Mask(_), true) => &pipes.mask_ds,
+                };
+                pass.set_pipeline(pipe);
                 pass.set_bind_group(1, &p.bg, &[]);
                 pass.draw_indexed(p.first..p.first + p.count, 0, 0..n);
                 calls += 1;
@@ -1043,12 +1441,50 @@ impl CharacterRenderer {
             }
             if run.outline && self.look.outline_px > 0.0 && self.look.toon {
                 pass.set_pipeline(&pipes.outline);
-                for p in &ga.prims {
+                for p in ga.prims.iter().filter(|p| p.alpha == AlphaMode::Opaque && p.selected(run.parts)) {
                     pass.set_bind_group(1, &p.bg, &[]);
                     pass.draw_indexed(p.first..p.first + p.count, 0, 0..n);
                     calls += 1;
                     tris += (p.count / 3) as u64 * n as u64;
                 }
+            }
+        }
+        (calls, tris)
+    }
+
+    /// Blended primitives (glTF `BLEND`), after everything opaque in the pass:
+    /// depth tested, no depth writes, no outline, instances sorted back to front
+    /// from `view`'s camera (one draw per blended primitive per instance). Draw
+    /// it after [`draw_opaque`](Self::draw_opaque) and your own opaque geometry.
+    pub fn draw_blended(&self, pass: &mut wgpu::RenderPass<'_>, view: usize, samples: u32) -> (u32, u64) {
+        let Some(pipes) = self.pipes.iter().find(|p| p.samples == samples) else { return (0, 0) };
+        let view = view.min(self.bg0.len() - 1);
+        let cam = self.view_cam[view].get();
+        let mut order: Vec<(f32, usize, u32)> = Vec::new();
+        for (r, run) in self.runs.iter().enumerate() {
+            if self.assets[run.asset].prims.iter().any(|p| p.alpha == AlphaMode::Blend && p.selected(run.parts)) {
+                order.extend((run.first..run.end).map(|i| (self.inst_pos[i as usize].distance_squared(cam), r, i)));
+            }
+        }
+        if order.is_empty() {
+            return (0, 0);
+        }
+        order.sort_by(|a, b| b.0.total_cmp(&a.0));
+        pass.set_bind_group(0, &self.bg0[view], &[]);
+        let isz = std::mem::size_of::<Inst>() as u64;
+        let (mut calls, mut tris) = (0u32, 0u64);
+        for (_, r, i) in order {
+            let run = &self.runs[r];
+            let ga = &self.assets[run.asset];
+            pass.set_vertex_buffer(0, ga.vb.slice(..));
+            pass.set_vertex_buffer(1, self.inst.slice(i as u64 * isz..(i as u64 + 1) * isz));
+            pass.set_index_buffer(ga.ib.slice(..), wgpu::IndexFormat::Uint32);
+            for p in ga.prims.iter().filter(|p| p.alpha == AlphaMode::Blend && p.selected(run.parts)) {
+                pass.set_pipeline(if p.double_sided { &pipes.blend_ds } else { &pipes.blend });
+                pass.set_bind_group(1, &p.bg, &[]);
+                pass.draw_indexed(p.first..p.first + p.count, 0, 0..1);
+                calls += 1;
+                tris += (p.count / 3) as u64;
             }
         }
         (calls, tris)
@@ -1121,5 +1557,191 @@ impl CharacterRenderer {
         let stats = self.draw(&mut pass, 0, samples);
         drop(pass);
         self.last_stats = stats;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rig() -> CharacterAsset {
+        CharacterAsset::load_bytes(include_bytes!("../tests/data/tiny_rig.glb"), 64).expect("tiny rig").0
+    }
+
+    fn close(a: Vec3, b: Vec3) -> bool {
+        (a - b).length() < 1e-5
+    }
+
+    /// `pose` as it was before the sample / blend / palette split.
+    fn pose_reference(a: &CharacterAsset, clip: Option<usize>, t: f32, out: &mut Vec<Mat4>) {
+        let mut local: Vec<(Vec3, Quat, Vec3)> = a.nodes.iter().map(|n| (n.t, n.r, n.s)).collect();
+        if let Some(c) = clip.and_then(|c| a.clips.get(c)) {
+            let t = t.rem_euclid(c.duration);
+            for ch in &c.channels {
+                let v = sample(ch, t);
+                let l = &mut local[ch.node];
+                match ch.prop {
+                    Prop::T => l.0 = v.truncate(),
+                    Prop::S => l.2 = v.truncate(),
+                    Prop::R => l.1 = Quat::from_vec4(v).normalize(),
+                }
+            }
+        }
+        let mut global = vec![Mat4::IDENTITY; a.nodes.len()];
+        for &i in &a.order {
+            let (t, r, s) = local[i];
+            let m = Mat4::from_scale_rotation_translation(s, r, t);
+            global[i] = match a.nodes[i].parent {
+                Some(p) => global[p] * m,
+                None => m,
+            };
+        }
+        out.clear();
+        out.extend(a.palette.iter().map(|(n, ibm)| global[*n] * *ibm));
+    }
+
+    #[test]
+    fn loads_parts_materials_and_vertex_colour() {
+        let a = rig();
+        assert_eq!(a.parts.len(), 2);
+        let body = a.part_index("body").unwrap();
+        let kit = a.part_index("kit_box").unwrap();
+        assert!(a.parts[body].skinned && !a.parts[kit].skinned);
+        assert_eq!(a.part_mask(&["kit_box", "nonesuch"]), 1 << kit);
+        let m = |n: &str| a.materials.iter().find(|m| m.name.as_deref() == Some(n)).unwrap();
+        assert_eq!(m("tint_body").alpha, AlphaMode::Opaque);
+        assert_eq!(m("glass").alpha, AlphaMode::Blend);
+        assert_eq!(m("tint_kit").alpha, AlphaMode::Mask(0.4));
+        // COLOR_0 is read where present (the top rings are 0.5) and white elsewhere.
+        assert!(a.vertices.iter().any(|v| v.color == [0.5, 0.5, 0.5, 1.0]));
+        let kp = a.prims.iter().find(|p| p.part == kit).unwrap();
+        let kv = a.indices[kp.first as usize] as usize;
+        assert_eq!(a.vertices[kv].color, [1.0; 4]);
+        // 3 skin joints and one rigid entry for kit_box.
+        assert_eq!(a.joint_count(), 4);
+    }
+
+    #[test]
+    fn tint_slots_by_name() {
+        let mut a = rig();
+        let n = a.assign_tint_slots(|name| match name {
+            "tint_body" => Some(0),
+            "tint_kit" => Some(1),
+            "glass" => Some(TINT_SLOTS), // out of range: ignored
+            _ => None,
+        });
+        assert_eq!(n, 2);
+        let slot = |nm: &str| a.materials.iter().find(|m| m.name.as_deref() == Some(nm)).unwrap().tint_slot;
+        assert_eq!((slot("tint_body"), slot("tint_kit"), slot("glass")), (Some(0), Some(1), None));
+    }
+
+    #[test]
+    fn pose_matches_the_reference_bit_for_bit() {
+        let a = rig();
+        let (mut p, mut q) = (Vec::new(), Vec::new());
+        for clip in [None, Some(0), Some(1)] {
+            for t in [0.0, 0.13, 0.5, 0.99, 1.7, -0.3] {
+                a.pose(clip, t, &mut p);
+                pose_reference(&a, clip, t, &mut q);
+                assert_eq!(p, q, "clip {clip:?} t {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn sample_and_node_transform() {
+        let a = rig();
+        let bend = a.clip_index("Bend").unwrap();
+        let (b, tip) = (a.node_index("bone_b").unwrap(), a.node_index("anchor_tip").unwrap());
+        let mut pose = Pose::default();
+        a.sample(Some(bend), 0.5, &mut pose);
+        let r = pose.local(b).unwrap().1;
+        assert!(r.angle_between(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4)) < 1e-4);
+        a.sample(Some(bend), 1.0 - 1e-6, &mut pose);
+        // bone_b at (0, 2, 0) turned 90 degrees about +Z: the tip's (0, 0.5, 0) points to -X.
+        assert!(close(a.node_transform(&pose, tip).w_axis.truncate(), Vec3::new(-0.5, 2.0, 0.0)));
+        // Rest pose: the authored positions.
+        let rest = a.rest_pose();
+        assert!(close(a.node_transform(&rest, tip).w_axis.truncate(), Vec3::new(0.0, 2.5, 0.0)));
+        assert_eq!(a.node_rest_position("anchor_tip"), Some(a.node_transform(&rest, tip).w_axis.truncate()));
+        // node_transform agrees exactly with model_space for every node.
+        let mut world = Vec::new();
+        a.model_space(&pose, &mut world);
+        for n in 0..a.node_count() {
+            assert_eq!(world[n], a.node_transform(&pose, n), "node {n}");
+        }
+    }
+
+    #[test]
+    fn blend_two_poses() {
+        let a = rig();
+        let (bend, lift) = (a.clip_index("Bend").unwrap(), a.clip_index("Lift").unwrap());
+        let (root, b) = (a.node_index("root").unwrap(), a.node_index("bone_b").unwrap());
+        let mut x = a.rest_pose();
+        let mut y = Pose::default();
+        a.sample(Some(bend), 1.0 - 1e-6, &mut y);
+        x.blend(&y, 0.5);
+        assert!(x.local(b).unwrap().1.angle_between(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4)) < 1e-3);
+        // Translation: Lift at t 1 has root at y 0.5; half way to rest is 0.25.
+        let mut l = Pose::default();
+        a.sample(Some(lift), 1.0, &mut l);
+        let mut r = a.rest_pose();
+        r.blend(&l, 0.5);
+        assert!(close(r.local(root).unwrap().0, Vec3::new(0.0, 0.25, 0.0)));
+        // Weights 0 and 1 give the ends; a sign-flipped quaternion blends the short way.
+        let mut e = a.rest_pose();
+        e.blend(&y, 1.0);
+        assert!(e.local(b).unwrap().1.angle_between(y.local(b).unwrap().1) < 1e-4);
+        let mut flip = y.clone();
+        flip.set_rotation(b, -y.local(b).unwrap().1);
+        let mut mid = y.clone();
+        mid.blend(&flip, 0.5);
+        assert!(mid.local(b).unwrap().1.angle_between(y.local(b).unwrap().1) < 1e-3);
+    }
+
+    #[test]
+    fn rotation_overrides_add_to_the_clip() {
+        let a = rig();
+        let bend = a.clip_index("Bend").unwrap();
+        let (bone_a, b, tip) = (a.node_index("bone_a").unwrap(), a.node_index("bone_b").unwrap(), a.node_index("anchor_tip").unwrap());
+        let mut pose = a.rest_pose();
+        pose.rotate(bone_a, Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
+        assert!(close(a.node_transform(&pose, tip).w_axis.truncate(), Vec3::new(-1.5, 1.0, 0.0)));
+        // On top of Bend's 90 degrees, -90 more about bone_b's own Z straightens it.
+        a.sample(Some(bend), 1.0 - 1e-6, &mut pose);
+        pose.rotate(b, Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2));
+        assert!(close(a.node_transform(&pose, tip).w_axis.truncate(), Vec3::new(0.0, 2.5, 0.0)));
+        // And the palette follows the override.
+        let (mut world, mut pal, mut rest) = (Vec::new(), Vec::new(), Vec::new());
+        a.model_space(&pose, &mut world);
+        a.palette_from(&world, &mut pal);
+        a.pose(None, 0.0, &mut rest);
+        for (m, r) in pal.iter().zip(&rest) {
+            assert!(m.abs_diff_eq(*r, 1e-5));
+        }
+    }
+
+    #[test]
+    fn attachment_follows_the_host() {
+        let a = rig();
+        let bend = a.clip_index("Bend").unwrap();
+        let mut pose = Pose::default();
+        a.sample(Some(bend), 0.7, &mut pose);
+        let (mut world, mut own, mut att) = (Vec::new(), Vec::new(), Vec::new());
+        a.model_space(&pose, &mut world);
+        a.palette_from(&world, &mut own);
+        // Attached to itself: skin joints by name, kit_box by its parent's name.
+        let at = a.attach_to(&a, &[]);
+        assert!(at.unmatched.is_empty(), "{:?}", at.unmatched);
+        at.palette(&world, &mut att);
+        assert_eq!(att, own);
+        // An explicit anchor wins: kit_box on bone_a.
+        let at = a.attach_to(&a, &[("kit_box", "bone_a")]);
+        at.palette(&world, &mut att);
+        let k = a.palette.iter().position(|(n, _)| *n == a.parts[a.part_index("kit_box").unwrap()].node).unwrap();
+        assert_eq!(att[k], world[a.node_index("bone_a").unwrap()]);
+        // A missing anchor keeps the kit's own rest pose and is reported.
+        let at = a.attach_to(&a, &[("kit_box", "nonesuch")]);
+        assert_eq!(at.unmatched, vec!["kit_box".to_string()]);
     }
 }
