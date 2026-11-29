@@ -74,7 +74,7 @@ struct Args {
     help: bool,
 }
 
-const HELP: &str = "stampede-headless net-report --test-identity (--addr IP:PORT --token TOKEN | --code CODE) [--seconds 300]   (see net-report --help)
+const HELP: &str = "stampede-headless net-report --test-identity (--addr IP:PORT --token TOKEN | --code CODE | --link LINK | --lan) [--seconds 300]   (see net-report --help)
 stampede-headless --bench [--bots 8] [--rooms N] [--seconds 60] [--seed 42] [--laps 3]
 stampede-headless --smoke [--players 8]
 stampede-headless --lan --test-identity [--name NAME] [--players N] [--bots N] [--seconds 60] [--lan-port PORT]

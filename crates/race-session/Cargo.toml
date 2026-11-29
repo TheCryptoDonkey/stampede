@@ -55,6 +55,11 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 name = "net_report"
 required-features = ["headless"]
 
+# Runs it with links that cannot be read.
+[[test]]
+name = "net_report_link"
+required-features = ["headless"]
+
 [[test]]
 name = "migration"
 required-features = ["headless"]

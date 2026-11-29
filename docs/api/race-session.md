@@ -143,14 +143,26 @@ compared with numbers:
 ```sh
 stampede-headless net-report --test-identity --addr IP:PORT --token TOKEN --seconds 60
 stampede-headless net-report --test-identity --code ABCDEF [--relay wss://URL]... --seconds 60
+stampede-headless net-report --test-identity --link 'stampede://keep/KEEP_KEY/INVITE_SECRET' [--relay wss://URL]... --seconds 60
+stampede-headless net-report --test-identity --lan --seconds 60
 ```
 
 `--addr` and `--token` join a host at a known address (a LAN or localhost room); `--code` joins
-by room code over the relays. `--seconds` (default 300, at most 3600) counts from being seated.
-The bot readies up in each lobby and for each rematch, and drives with the native bot. It uses
-a throwaway test identity, so `--test-identity` is required. It cannot join by invite link yet.
-Ctrl-C ends the run early and still prints the line. Nothing else goes to stdout, and the line
-has no room address, code, token, invite or identity: only numbers and the path kind.
+by room code over the relays; `--link` joins a Keep by an invite link, over the relays, the way
+the app does (`--relay` replaces the relay list for `--code` and `--link`); `--lan` joins the
+first room heard on the local network (it waits up to 10 s for one). `--seconds` (default 300,
+at most 3600) counts from being seated. The bot readies up in each lobby and for each rematch,
+and drives with the native bot. It uses a throwaway test identity, so `--test-identity` is
+required. Ctrl-C ends the run early and still prints the line. Nothing else goes to stdout,
+and the line has no room address, code, token, invite or identity: only numbers and the path
+kind.
+
+An invite link is a secret. It is never printed: not in the line, not in an error (a link that
+cannot be read gets only "The invite link could not be read"), and the tool writes no log. Put
+it in single quotes, and know that it is visible in the process list of the machine while the
+command runs. Each run is a new throwaway person to the Keep, so a guest pass is used up by the
+first run (the Keep then refuses the same link to anyone else), and a personal invite, which is
+for one person, refuses the bot. Use a guest pass made for the test.
 
 The line (times in milliseconds):
 
