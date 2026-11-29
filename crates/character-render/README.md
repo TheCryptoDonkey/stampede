@@ -124,7 +124,10 @@ instance (one joint-texture row) per bird.
   `kit_scarf` (skinned). The kit file names pieces by slot: `kit_head_helmet`, `kit_head_cap`,
   `kit_head_crown`, `kit_head_headphones`, `kit_eyes_goggles`, `kit_eyes_shades`,
   `kit_neck_scarf`, `kit_neck_bandana`, `kit_neck_bowtie`, `kit_saddle`, on `anchor_head`,
-  `anchor_eyes`, `anchor_neck` and `anchor_saddle`.
+  `anchor_eyes`, `anchor_neck` and `anchor_saddle`. `nostrich_kit.glb` carries the bird's
+  skeleton and anchors with each rigid piece under its anchor, so `attach_to(&bird, &[])`
+  matches everything (`unmatched` is empty) and the scarf (`kit_neck_scarf`) follows the
+  neck and scarf bones.
 - Materials: `tint_feather` takes the feather colour (slot 0 by convention), every other
   `tint_*` material the kit colour (slot 1). The asset's tint rule: feather slot =
   `linear(colour) / 0.824`, kit slot = `linear(colour)`. `lens` is `BLEND` (alpha 0.28).
