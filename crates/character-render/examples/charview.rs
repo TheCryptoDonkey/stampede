@@ -562,7 +562,7 @@ fn main() {
                     let p = if fade { cx.posed(w * cx.duration(), Some(w)) } else { cx.posed(k as f32 * cx.duration() / n as f32, Some(1.0)) };
                     shots.push(cx.shot(&format!("{cmd}_{k}"), &off, &cam, std::slice::from_ref(&p), &models, ground_r));
                 }
-                sheet(&cx.out.join(format!("{}_{}_{cmd}_sheet.png", cx.prefix, cx.look_tag)), w, h, if n % 4 == 0 { 4 } else { 3 }, &shots);
+                sheet(&cx.out.join(format!("{}_{}_{cmd}_sheet.png", cx.prefix, cx.look_tag)), w, h, if n.is_multiple_of(4) { 4 } else { 3 }, &shots);
             }
             "crowd" => {
                 let off = Offscreen::new(&cx.gpu.device, w, h);

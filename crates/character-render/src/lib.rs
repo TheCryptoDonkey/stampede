@@ -1681,8 +1681,8 @@ mod tests {
         // node_transform agrees exactly with model_space for every node.
         let mut world = Vec::new();
         a.model_space(&pose, &mut world);
-        for n in 0..a.node_count() {
-            assert_eq!(world[n], a.node_transform(&pose, n), "node {n}");
+        for (n, w) in world.iter().enumerate() {
+            assert_eq!(*w, a.node_transform(&pose, n), "node {n}");
         }
     }
 
