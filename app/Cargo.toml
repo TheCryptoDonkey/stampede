@@ -18,8 +18,8 @@ path = "src/main.rs"
 [features]
 # Rich riders: a rigged glTF character seated on the player's ostrich
 # (race-render's `characters`; see src/game/rich.rs). On by default; it only does
-# anything when a listed character file is present, and tools/build-apk.sh
-# CHARACTERS=0 builds without it.
+# anything when a listed character file is present. tools/build-apk.sh always builds
+# it; it packs the community character only with an explicit CHARACTERS=1.
 default = ["characters"]
 characters = ["race-render/characters", "dep:sha2"]
 

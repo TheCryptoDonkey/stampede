@@ -176,13 +176,18 @@ the player rides as the character in `assets-local/characters/rider.glb` (or
 `STAMPEDE_CHARACTERS_DIR`; the APK's `assets/characters/` on Android) whenever that
 file is present, except on the lowest graphics tier. The file's SHA-256 must be listed
 as `processed_sha256` in `assets/characters.toml` (compiled in), which also gives the
-credit; an unlisted file is refused and the game draws today's jockeys, as it does with
-no file. That folder is git-ignored. `STAMPEDE_RICH_RIDER=off|player|all` (default
+credit; every entry needs a non-empty `permission` line (who allowed it, and when), and
+the manifest is refused without one. An unlisted file is refused and the game draws
+today's jockeys, as it does with no file. That folder is git-ignored. `STAMPEDE_RICH_RIDER=off|player|all` (default
 `player`) overrides who rides rich. With developer hooks on, `STAMPEDE_BENCH=N` in a
 `--shot` run times N painted frames.
-Android: `tools/build-apk.sh` packs `assets-local/characters/rider.glb` into the APK's
-`assets/characters/` when it is present and listed (it refuses an unlisted file;
-`CHARACTERS=0` builds without the feature and packs nothing). The switch is the system
+Android: `tools/build-apk.sh` packs nothing by default. Only an explicit `CHARACTERS=1`
+packs `assets-local/characters/rider.glb` into the APK's `assets/characters/`, and then
+only when the file is listed with a `permission` line (it refuses an unlisted file, a
+missing file and an entry without permission, and prints the permission it packs under).
+`CHARACTERS=0` is the default. The `characters` feature stays on in every build: the
+Nostrich is our own art and always ships. Desktop builds still load
+`assets-local/characters/` on their own. The switch is the system
 property `debug.stampede.rich_rider` (`adb shell setprop debug.stampede.rich_rider all`,
 then restart the game; unset means `player`).
 The Nostrich (our own bird, compiled in) is drawn wherever an ostrich is, except on the

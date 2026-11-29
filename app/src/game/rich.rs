@@ -20,11 +20,13 @@
 //!   `assets-local/characters/` under the working directory. That folder is
 //!   git-ignored: third-party characters never go into the repository. Only a
 //!   file whose SHA-256 is listed as `processed_sha256` in `assets/characters.toml`
-//!   (compiled in) is used, and the credit logged is the manifest's. Anything
+//!   (compiled in) is used, and the credit logged is the manifest's. Every entry
+//!   must also carry a `permission` line, or the manifest is refused. Anything
 //!   else, or no file, and the game draws today's jockeys.
 //!   On Android the file comes from the APK's `assets/characters/`, which
 //!   `tools/build-apk.sh` packs from `assets-local/characters/` when it is
-//!   present and listed (`CHARACTERS=0` leaves it out).
+//!   present and listed, and only when the build is run with an explicit
+//!   `CHARACTERS=1`; by default nothing is packed.
 //! - Garage, podium and the attract race show the Nostrich with the built-in jockeys.
 
 use race_render::OstrichPose;
@@ -176,6 +178,8 @@ pub struct Credit {
     pub source_url: String,
     pub source_sha256: String,
     pub processed_sha256: String,
+    /// Who allowed the game to ship the character, and when. Required.
+    pub permission: String,
 }
 
 /// The committed list of characters the game may use.
@@ -206,11 +210,15 @@ fn parse_manifest(text: &str) -> Result<Vec<Credit>, String> {
             "source_url" => cur.source_url = v.into(),
             "source_sha256" => cur.source_sha256 = v.into(),
             "processed_sha256" => cur.processed_sha256 = v.into(),
+            "permission" => cur.permission = v.into(),
             other => return Err(format!("line {}: unknown key {other}", n + 1)),
         }
     }
     if let Some(c) = out.iter().find(|c| c.name.is_empty() || c.credit.is_empty() || c.source_sha256.len() != 64 || c.processed_sha256.len() != 64) {
         return Err(format!("character {:?} is missing a field or has a hash that is not 64 hex digits", c.name));
+    }
+    if let Some(c) = out.iter().find(|c| c.permission.trim().is_empty()) {
+        return Err(format!("character {:?} has no permission line: record who allowed it and when", c.name));
     }
     Ok(out)
 }
@@ -325,7 +333,7 @@ mod tests {
     fn the_committed_manifest_parses_and_lists_rootzoll() {
         let m = parse_manifest(MANIFEST).expect("manifest");
         assert!(!m.is_empty());
-        assert!(m.iter().any(|c| c.name == "rootzoll" && c.credit.contains("rootzoll") && c.source_url.starts_with("https://")));
+        assert!(m.iter().any(|c| c.name == "rootzoll" && c.credit.contains("rootzoll") && c.source_url.starts_with("https://") && c.permission.contains("permission")));
     }
 
     #[cfg(feature = "characters")]
@@ -333,7 +341,7 @@ mod tests {
     fn only_a_listed_hash_is_accepted() {
         // sha256 of the bytes b"abc".
         let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        let text = format!("[[character]]\nname = \"x\"\ncredit = \"y\"\nsource_url = \"u\"\nsource_sha256 = \"{0}\"\nprocessed_sha256 = \"{abc}\"\n", "0".repeat(64));
+        let text = format!("[[character]]\nname = \"x\"\ncredit = \"y\"\nsource_url = \"u\"\nsource_sha256 = \"{0}\"\nprocessed_sha256 = \"{abc}\"\npermission = \"p\"\n", "0".repeat(64));
         let m = parse_manifest(&text).unwrap();
         assert_eq!(listed(&m, b"abc").unwrap().name, "x");
         assert!(listed(&m, b"abd").is_err());
@@ -347,5 +355,15 @@ mod tests {
         assert!(parse_manifest("[[character]]\nname = x").is_err());
         assert!(parse_manifest("[[character]]\nname = \"x\"").is_err());
         assert!(parse_manifest("[[character]]\nbogus = \"x\"").is_err());
+    }
+
+    #[cfg(feature = "characters")]
+    #[test]
+    fn an_entry_without_a_permission_is_refused() {
+        let h = "0".repeat(64);
+        let entry = |permission: &str| format!("[[character]]\nname = \"x\"\ncredit = \"y\"\nsource_url = \"u\"\nsource_sha256 = \"{h}\"\nprocessed_sha256 = \"{h}\"\n{permission}");
+        assert!(parse_manifest(&entry("permission = \"By arrangement, 1 January.\"\n")).is_ok());
+        assert!(parse_manifest(&entry("")).unwrap_err().contains("permission"));
+        assert!(parse_manifest(&entry("permission = \"  \"\n")).is_err());
     }
 }

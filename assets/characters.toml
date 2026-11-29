@@ -5,6 +5,10 @@
 # The game and the APK build both refuse a rider.glb whose SHA-256 is not listed here as
 # processed_sha256. The credit shown and logged comes from this file.
 #
+# permission (required, not empty): who allowed the game to ship the character, and when.
+# The game refuses the whole manifest, and the APK build refuses to pack the file, when an
+# entry has none. tools/build-apk.sh packs a character only with an explicit CHARACTERS=1.
+#
 # source_sha256: the original download. processed_sha256: the file in the game (auto-rigged,
 # decimated, Ride clip seated on the Nostrich, base colour only at 1024 px; made with
 # tools/nostrich/rider/ride_nostrich.py).
@@ -15,3 +19,4 @@ credit = "rootzoll, community character from https://join.600.wtf/"
 source_url = "https://blossom.bimcvp.com/81189f292bd92f6c24e3de9bd1c2ada7d6099bf2cb94e46a381b62f94836aa8b"
 source_sha256 = "81189f292bd92f6c24e3de9bd1c2ada7d6099bf2cb94e46a381b62f94836aa8b"
 processed_sha256 = "de42210f3ccfe8a7dc00a76512f85a2a5c84b6c070dca663803b15fcf844d3a0"
+permission = "Used with the permission of the 600B council for decented games, confirmed 29 November 2026."
