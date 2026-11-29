@@ -457,7 +457,10 @@ fn solve_with(p: &OstrichPose, time: f32, jockey_body: bool) -> Solved {
             let ty = (-trail).cross(tx);
             let _ = ty;
             let tm = basis(joints[1] + Vec3::new(0.0, 0.0, -0.12), tx, Vec3::Y.cross(tx).normalize() * -1.0, trail);
-            push(MeshId::ScarfTail, tm, p.accent, p.accent);
+            // Under a rich rider the trailing ends would stream through its lap.
+            if jockey_body || !p.jockey || p.dismounted {
+                push(MeshId::ScarfTail, tm, p.accent, p.accent);
+            }
         }
         Accessory::ChainShades => {
             push(MeshId::Chain, neck_frame(1, 0.0), p.accent, p.accent);

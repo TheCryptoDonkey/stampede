@@ -277,11 +277,9 @@ pub(crate) fn jockey(p: &OstrichPose, time: f32, seat: Mat4, with_body: bool) ->
     };
     // Saddle, breeches, boots and a slight forward racing crouch.
     if !p.dismounted {
-        push(
-            MeshId::Saddle,
-            Mat4::from_translation(Vec3::new(0.0, 0.48, 0.0)),
-            shirt,
-        );
+        // A rich rider sits higher and further forward (`rich_rider`): its saddle follows.
+        let at = if with_body { Vec3::new(0.0, 0.48, 0.0) } else { Vec3::new(0.0, 0.54, 0.24) };
+        push(MeshId::Saddle, Mat4::from_translation(at), shirt);
     }
     if with_body {
         for side in [-1.0, 1.0] {
