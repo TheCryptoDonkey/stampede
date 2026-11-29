@@ -260,7 +260,7 @@ pub fn with_roll(mut c: Camera, roll: Option<f32>) -> Camera {
 
 /// The rear-view mirror camera: at the head, looking back along the road.
 pub fn mirror_camera(pose: &OstrichPose) -> Camera {
-    let head = rr::head_transform(pose).w_axis.truncate();
+    let head = super::rich::head_transform(pose).w_axis.truncate();
     let eye = head + Vec3::Y * 0.15;
     let back = -forward(pose.yaw);
     Camera { eye, target: eye + back * 20.0 + Vec3::Y * 0.4, up: Vec3::Y, fov_y: 60f32.to_radians(), near: 0.2, far: 300.0 }

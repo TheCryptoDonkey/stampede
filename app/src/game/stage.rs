@@ -60,6 +60,12 @@ pub fn render_quality(q: Quality) -> race_render::Quality {
     }
 }
 
+/// The tier the stage draws at: the setting, capped by the frame-time governor.
+pub fn drawn_quality() -> race_render::Quality {
+    let wanted = QUALITY.with(|c| c.get());
+    GOV.with(|g| from_level(level(wanted).min(g.borrow().cap)))
+}
+
 /// Graphics quality for everything the stage draws (Settings: Low/Balanced/High).
 pub fn set_quality(q: Quality) {
     let rq = render_quality(q);
@@ -590,7 +596,7 @@ fn paint_garage(st: &mut StageState, pass: &mut ScenePass, character: u8, attire
     shift_focus(&mut cam, focus, pass.size_px);
     let mut scene = FrameScene { camera: cam, time: t, ostriches: vec![p], fog_scale: 0.6, ..Default::default() };
     if p.laser_on {
-        for e in race_render::eye_positions(&p) {
+        for e in super::rich::eye_positions(&p) {
             scene.beams.push(race_render::Beam { from: e, to: e + forward(p.yaw) * 14.0 + Vec3::Y * 0.3, width: 0.09, color: [1.0, 0.1, 0.08], intensity: 1.0 });
         }
     }
@@ -630,7 +636,7 @@ fn paint_podium(st: &mut StageState, pass: &mut ScenePass, top3: [Option<u8>; 3]
     }
     for p in &poses {
         if p.laser_on {
-            for e in race_render::eye_positions(p) {
+            for e in super::rich::eye_positions(p) {
                 scene.beams.push(race_render::Beam { from: e, to: e + forward(p.yaw) * 20.0 + Vec3::Y * 6.0, width: 0.1, color: [1.0, 0.1, 0.08], intensity: 1.1 });
             }
         }

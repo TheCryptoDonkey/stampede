@@ -237,6 +237,32 @@ impl Assets {
         self.bird.model_space(pose, world);
         model
     }
+
+    /// The head frame (world: at the eyes, +Z along the beak, scaled by the
+    /// pose's scale) and the two eyes, from a posed bird.
+    fn head_and_eyes(&self, model: Mat4, world: &[Mat4]) -> (Mat4, [Vec3; 2]) {
+        let at = model * world[self.nodes.eyes];
+        let eyes = [EYE_X, -EYE_X].map(|x| at.transform_point3(Vec3::new(x, 0.0, 0.0)));
+        (at * Mat4::from_scale(Vec3::splat(1.0 / SCALE)), eyes)
+    }
+}
+
+/// Half the distance between the eyes, from `anchor_eyes` (Nostrich units).
+const EYE_X: f32 = 0.14;
+
+/// Where `p`'s head and eyes are when it is drawn as the Nostrich (as
+/// [`crate::head_transform`] and [`crate::eye_positions`] are for the
+/// procedural bird): for cameras and laser beams. `None` if it failed to load.
+pub fn nostrich_head(p: &OstrichPose) -> Option<(Mat4, [Vec3; 2])> {
+    let a = assets()?;
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<(Pose, Pose, Vec<Mat4>)> = std::cell::RefCell::new((Pose::default(), Pose::default(), Vec::new()));
+    }
+    Some(SCRATCH.with(|s| {
+        let (pose, tmp, world) = &mut *s.borrow_mut();
+        let model = a.pose(p, 0.0, pose, tmp, world);
+        a.head_and_eyes(model, world)
+    }))
 }
 
 /// Decoded once and shared by every renderer the game makes.
@@ -390,9 +416,8 @@ impl Characters {
         let unit = |m: Mat4| to_game * m * Mat4::from_scale(Vec3::splat(1.0 / SCALE));
         let saddle = unit(world[a.nodes.saddle]);
         let seat = saddle * Mat4::from_translation(Vec3::new(0.0, a.saddle_top * SCALE - JOCKEY_SIT_Y, JOCKEY_BACK));
-        let eyes_m = world[a.nodes.eyes];
-        let eyes = [0.14f32, -0.14].map(|x| (model * eyes_m).transform_point3(Vec3::new(x, 0.0, 0.0)));
-        let head = unit(eyes_m) * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.08));
+        let (_, eyes) = a.head_and_eyes(model, world);
+        let head = unit(world[a.nodes.eyes]) * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.08));
         if rich && self.riders.len() < self.gpu.capacity() / 3 {
             let r = self.rider.as_ref().unwrap();
             let seat_r = saddle * Mat4::from_translation(Vec3::new(0.0, 0.0, JOCKEY_BACK));

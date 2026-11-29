@@ -37,6 +37,15 @@ pub fn run(opts: Options) -> Result<(), String> {
         platform.launch.push_back(format!("stampede://join#{code}"));
     }
     let mut profile = Profile::default();
+    // Dev: `STAMPEDE_QUALITY=low|balanced|high` shoots at that graphics tier.
+    if let Some(q) = crate::dev::var("STAMPEDE_QUALITY") {
+        use crate::platform::data_dir::Quality;
+        profile.quality = match q.as_str() {
+            "low" => Quality::Low,
+            "high" => Quality::High,
+            _ => Quality::Balanced,
+        };
+    }
     if matches!(name.as_str(), "settings_tilt" | "race_tilt") {
         profile.steer_mode = crate::platform::data_dir::SteerMode::Tilt;
         platform.tilt = crate::platform::tilt::Reading::Sample { gravity: [0.0, 0.0, 9.81], rotation: 1, generation: 1, age: 0.01 };

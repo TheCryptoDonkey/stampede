@@ -24,6 +24,11 @@ impl WardrobeScreen {
             stage: Default::default(),
         }
     }
+
+    /// The kit tab open (for `--shot wardrobe_kit_sample`).
+    pub fn kit_sample() -> Self {
+        Self { tab: 1, ..Self::new() }
+    }
 }
 
 impl Screen for WardrobeScreen {
