@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 race-session = { path = "../../crates/race-session", default-features = false, features = ["authority"] }
-fray-session = { git = "https://github.com/forgesworn/fray", rev = "1350014f3c95f5c48cb6290f4f9cddc97fa318c6", default-features = false, features = ["authority"] }
+fray-session = { git = "https://github.com/forgesworn/fray", rev = "23f40295a596f5d9e125b93c109ec69947afaea1", default-features = false, features = ["authority"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wit-bindgen = "=0.62.0"

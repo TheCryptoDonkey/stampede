@@ -134,6 +134,75 @@ whose `Host` is an IP address or `localhost` (or the name given by `--status-hos
 page cannot reach it through a DNS name of its own. If a new room cannot be hosted (a fixed
 port still busy), the page says why and the Keep keeps retrying until it can.
 
+#### Net report (`net-report`)
+
+One command that joins a room as a bot, plays for a set time and prints one JSON line of
+what the link and the host's loop did, so a home Keep, a rented server and a LAN host can be
+compared with numbers:
+
+```sh
+stampede-headless net-report --test-identity --addr IP:PORT --token TOKEN --seconds 60
+stampede-headless net-report --test-identity --code ABCDEF [--relay wss://URL]... --seconds 60
+stampede-headless net-report --test-identity --link 'stampede://keep/KEEP_KEY/INVITE_SECRET' [--relay wss://URL]... --seconds 60
+stampede-headless net-report --test-identity --lan --seconds 60
+```
+
+`--addr` and `--token` join a host at a known address (a LAN or localhost room); `--code` joins
+by room code over the relays; `--link` joins a Keep by an invite link, over the relays, the way
+the app does (`--relay` replaces the relay list for `--code` and `--link`; it takes `wss://`, or
+a plain `ws://` at a literal loopback IP address only, for a test relay on the same machine);
+`--lan` joins the first room heard on the local network (it waits up to 10 s for one). `--seconds` (default 300,
+at most 3600) counts from being seated. The bot readies up in each lobby and for each rematch,
+and drives with the native bot. It uses a throwaway test identity, so `--test-identity` is
+required. Ctrl-C ends the run early and still prints the line. Nothing else goes to stdout,
+and the line has no room address, code, token, invite or identity: only numbers and the path
+kind.
+
+An invite link is a secret. It is never printed: not in the line, not in an error (a link that
+cannot be read gets only "The invite link could not be read"), and the tool writes no log. Put
+it in single quotes, and know that it is visible in the process list of the machine while the
+command runs. Each run is a new throwaway person to the Keep, so a guest pass is used up by the
+first run (the Keep then refuses the same link to anyone else), and a personal invite, which is
+for one person, refuses the bot. Use a guest pass made for the test.
+
+The line (times in milliseconds):
+
+- `rtt_ms`: `p50`, `p95` of Fray's smoothed round trip, read once a second;
+- `sent_packets`, `lost_packets` (packets this end sent and judged lost), the `lossy` counters
+  (`sent`, `received`, `send_overflows`, `send_refused`, `inbound_dropped`, `send_queue_bytes`)
+  and `link` (`mtu`, `cwnd_bytes`, `congestion_events`, bytes), read at the end;
+- `snapshot_gap_ms`: `p50`, `p95`, `p99`, `max` of the time between consecutive snapshot
+  arrivals in a race, and `snapshot_jitter_ms` `p95`, `p99`: how far those gaps were from the
+  expected 33.3 ms (a snapshot every second tick). Arrival times are as fine as the bot's
+  1 ms poll;
+- `snapshots_missing`: `count`, `expected`, `percent` and the first `ticks` (by tick number):
+  the snapshots between the first and last that arrived in each race that never did, whether
+  the network lost them or the host loop skipped them;
+- `input_to_ack_ms`: `p50`, `p95`, `p99` from the first send of an input to the first snapshot
+  whose `ack_seq` covers it. Read it with care. `ack_seq` is the host's applied input number,
+  and the host advances it on a tick whose input never arrived (it repeats the last one) as
+  well as on one that did. So the figure is mostly the client's own lead (half the round trip
+  and two ticks, plus 1 ms) added to the host's tick schedule, the wait for the next snapshot
+  (0 to 33 ms) and the trip down. It does not measure the trip up: an input that arrives late or
+  never is acknowledged at the same moment as one that arrived on time, so a slow or lossy
+  uplink does not move it. A host that stalls does show in it. The figure for the way up is the
+  host's own count of starved ticks (`HostStats::starved_ticks`), which this tool does not
+  read. An input sent after the host has already passed its number is acknowledged by the very
+  next snapshot, so a frame hitch can add a near-zero sample. It is useful for comparing two
+  hosts from one place, not as a measure of the server loop;
+- `seconds`, `path` (`lan`, `direct`, ...), `races`, `ended` (`time`, or why it stopped early)
+  and `client`, the session's own `ClientStats`.
+
+Percentiles are nearest-rank. The collector (`race_session::netreport::NetCollector`) does no
+I/O and takes its times from the caller, so other tools can feed it too: turn it on with
+`ClientSession::record_net()`, read it with `net_collector()`, and feed it the transport's
+link statistics (`ClientTransport::link_stats`, `None` unless the transport keeps any; QUIC does).
+Recording only listens: a client with it on plays exactly as one with it off. The recorder
+does not survive `migration_step` (an armed client's frame), which stages the frame on a copy
+of the session that has none: a tool that drives an armed client that way would lose it, and
+`net_collector()` would then return `None`. `stampede-headless net-report` uses plain `update`,
+so it is not affected.
+
 #### Invites (`--data-dir`)
 
 With `--online`, `--data-dir DIR` makes the Keep keep its identity and an invite
@@ -458,6 +527,8 @@ rematch_ms_left(now_ms) -> Option<u64>        // the cancellable 3-2-1, while it
 leave()
 view() -> Option<&RaceView>; results() -> Option<&ResultsView>
 rtt_ms(); clock_offset_ms(); host_now(now_ms); stats() -> &ClientStats   // hard_snaps = corrections over 10 m
+link_stats() -> Option<LinkStats>             // the transport's link statistics (QUIC only)
+record_net(); net_collector() -> Option<&mut NetCollector>   // the net report's recorder, off by default
 ```
 Flow: `Connecting -> Lobby` (after `Welcome`) `-> Racing` (on `RaceStart`: `view()` exists
 from this frame, the 3-2-1-GO runs from the synced clock) `-> Results` (host sent

@@ -27,6 +27,7 @@ pub mod invite;
 pub mod local;
 #[cfg(feature = "native")]
 pub mod net;
+pub mod netreport;
 pub mod proto;
 pub mod transport;
 mod track_transfer;
@@ -49,7 +50,7 @@ pub use net::{
 };
 pub use proto::{BattleNet, BattleSetup, KeepPass, LobbyView, ResultRow, ResultsView, SeatView, PROTO_VERSION};
 pub use transport::{
-    ClientNetEvent, ClientTransport, HostIdentity, HostNetEvent, HostTransport, LinkPath, NullHostTransport, PeerKey,
+    ClientNetEvent, ClientTransport, HostIdentity, HostNetEvent, HostTransport, LinkPath, LinkStats, NullHostTransport, PeerKey,
 };
 #[cfg(feature = "native")]
 pub use transport::{LoopClock, LoopbackConfig, LoopbackHub, MuxHostTransport};

@@ -30,7 +30,8 @@ use crate::proto::{
     self, bit_at, decode, encode, LobbyPhase, LobbyView, LossyToClient, LossyToHost, ResultsView, SeatView, Snapshot,
     KeepPass, ToClient, ToHost, INPUTS_PER_PACKET, PROTO_VERSION,
 };
-use crate::transport::{ClientNetEvent, ClientTransport, HostIdentity};
+use crate::netreport::NetCollector;
+use crate::transport::{ClientNetEvent, ClientTransport, HostIdentity, LinkStats};
 use crate::view::{RaceDriver, RaceView};
 use crate::track_transfer::{Download, SelectedTrack};
 use crate::host::migration::wire::{MigrationEvent, Reassembler, WireError};
@@ -252,6 +253,8 @@ pub struct ClientSession {
     keep_passes: Vec<KeepPass>,
     /// Who left the current race.
     departures: Departures,
+    /// The net report's recorder, when on. It only listens: see `netreport`.
+    net_report: Option<Box<NetCollector>>,
 }
 
 /// How long a "<name> left" notice shows (local ms).
@@ -278,7 +281,7 @@ fn input_tick_ms(t: i64) -> i64 {
 impl ClientSession {
     fn migration_clone(&self,transport:Box<dyn ClientTransport>)->Self {
         Self {
-            migration_custom:Some(vec![]),transport,name:self.name.clone(),character:self.character,attire:self.attire,phase:self.phase.clone(),host:self.host.clone(),my_seat:self.my_seat,lobby:self.lobby.clone(),results:self.results.clone(),rematch_ends:self.rematch_ends,clock:self.clock.clone(),race:self.race.clone(),stats:self.stats.clone(),now:self.now,custom:self.custom.clone(),download:self.download.clone(),track_error:self.track_error.clone(),migration_rx:self.migration_rx.clone(),migration_events:self.migration_events.clone(),migration_dropped:self.migration_dropped,departures:self.departures.clone(),keep_passes:self.keep_passes.clone(),
+            migration_custom:Some(vec![]),transport,name:self.name.clone(),character:self.character,attire:self.attire,phase:self.phase.clone(),host:self.host.clone(),my_seat:self.my_seat,lobby:self.lobby.clone(),results:self.results.clone(),rematch_ends:self.rematch_ends,clock:self.clock.clone(),race:self.race.clone(),stats:self.stats.clone(),now:self.now,custom:self.custom.clone(),download:self.download.clone(),track_error:self.track_error.clone(),migration_rx:self.migration_rx.clone(),migration_events:self.migration_events.clone(),migration_dropped:self.migration_dropped,departures:self.departures.clone(),keep_passes:self.keep_passes.clone(),net_report:None,
             view:self.view.as_ref().map(|v|RaceView{world:v.world.clone(),you:v.you,hud:v.hud.clone(),standings:v.standings.clone(),events:v.events.clone(),correction:v.correction,over:v.over}),
         }
     }
@@ -360,7 +363,29 @@ impl ClientSession {
             migration_dropped: 0,
             keep_passes: Vec::new(),
             departures: Departures::default(),
+            net_report: None,
         }
+    }
+
+    /// Start recording snapshot arrivals and input sends for a net report
+    /// (see [`NetCollector`]). Recording changes nothing about play.
+    ///
+    /// The recorder does not survive [`migration_step`](Self::migration_step): it stages the
+    /// frame on a copy of the session that has none, so an armed client driven that way loses
+    /// it ([`net_collector`](Self::net_collector) then returns `None`). Plain
+    /// [`update`](Self::update) keeps it.
+    pub fn record_net(&mut self) {
+        self.net_report.get_or_insert_with(Default::default);
+    }
+
+    /// The recorder, once [`record_net`](Self::record_net) has been called.
+    pub fn net_collector(&mut self) -> Option<&mut NetCollector> {
+        self.net_report.as_deref_mut()
+    }
+
+    /// The transport's link statistics, if it keeps any.
+    pub fn link_stats(&self) -> Option<LinkStats> {
+        self.transport.link_stats()
     }
 
     // ─── Queries ─────────────────────────────────────────────────────────
@@ -934,6 +959,9 @@ impl ClientSession {
         if s.race != race.race_no {
             return; // a straggler from the previous race
         }
+        if let Some(report) = &mut self.net_report {
+            report.on_snapshot(s.race, s.tick, s.ack_seq, now);
+        }
         self.stats.snapshots += 1;
         if let Some(host_now) = self.clock.host_now(now) {
             race.note_lateness(s.tick, host_now, now);
@@ -991,6 +1019,9 @@ impl ClientSession {
                 let inputs: Vec<[u8; 4]> = race.ring.iter().skip(race.ring.len() - n).map(|(_, p)| *p).collect();
                 let bytes = encode(&LossyToHost::Inputs { race: race.race_no, seq, inputs });
                 self.stats.inputs_sent += 1;
+                if let Some(report) = &mut self.net_report {
+                    report.on_inputs_sent(race.race_no, seq, n, now);
+                }
                 self.transport.send_lossy(bytes);
             }
         }

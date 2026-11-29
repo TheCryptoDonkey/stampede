@@ -19,7 +19,7 @@ use decented_net::{
     Identity, JoinStage, LanBrowser, LanRoom, NetConfig, PathKind, PeerId, RoomInfo,
 };
 
-use crate::transport::{ClientNetEvent, ClientTransport, HostIdentity, HostNetEvent, HostTransport, LinkPath, PeerKey};
+use crate::transport::{ClientNetEvent, ClientTransport, HostIdentity, HostNetEvent, HostTransport, LinkPath, LinkStats, PeerKey};
 
 /// The app tag that namespaces Stampede's room codes, QUIC ALPN and LAN beacon.
 pub const APP_TAG: &str = "stampede";
@@ -696,6 +696,27 @@ impl ClientTransport for QuicClient {
 
     fn rtt_ms(&self) -> Option<u32> {
         self.handle.as_ref()?.rtt_ms()
+    }
+
+    fn link_stats(&self) -> Option<LinkStats> {
+        let s = self.handle.as_ref()?.link_stats()?;
+        Some(LinkStats {
+            rtt_us: s.rtt_us,
+            cwnd_bytes: s.cwnd_bytes,
+            congestion_events: s.congestion_events,
+            sent_packets: s.sent_packets,
+            lost_packets: s.lost_packets,
+            bytes_sent: s.bytes_sent,
+            bytes_received: s.bytes_received,
+            mtu: s.mtu,
+            max_lossy_len: s.max_lossy_len,
+            lossy_sent: s.lossy_sent,
+            lossy_received: s.lossy_received,
+            lossy_send_queue_bytes: s.lossy_send_queue_bytes,
+            lossy_send_overflows: s.lossy_send_overflows,
+            lossy_send_refused: s.lossy_send_refused,
+            lossy_inbound_dropped: s.lossy_inbound_dropped,
+        })
     }
 
     fn close(&mut self) {
