@@ -127,14 +127,14 @@ impl Ctx {
     /// Instances on a grid, each at its own animation phase: (palettes, placements, radius).
     fn crowd(&self, n: usize, t: f32) -> (Vec<Vec<glam::Mat4>>, Vec<Placed>, f32) {
         let foot = self.asset.extent.x.max(self.asset.extent.z) * self.height;
-        let spacing = (foot * 1.25).max(self.height * 0.55);
+        let (sx, sz) = ((self.asset.extent.x * self.height * 1.5).max(self.height * 0.5), (self.asset.extent.z * self.height * 1.2).max(self.height * 0.5));
         let cols = (n as f32).sqrt().ceil() as usize;
         let rows = n.div_ceil(cols);
         let mut pals = Vec::new();
         let mut models = Vec::new();
         for i in 0..n {
             let (cx, cz) = ((i % cols) as f32 - (cols - 1) as f32 * 0.5, (i / cols) as f32 - (rows - 1) as f32 * 0.5);
-            let pos = Vec3::new(cx * spacing, 0.0, cz * spacing);
+            let pos = Vec3::new(cx * sx, 0.0, cz * sz);
             let yaw = (i as f32 * 2.399).sin() * 0.45;
             let phase = i as f32 / n as f32 * self.duration();
             let mut p = Vec::new();
@@ -142,7 +142,7 @@ impl Ctx {
             pals.push(p);
             models.push((self.model(pos, yaw), TINTS[i % TINTS.len()]));
         }
-        let r = 0.5 * ((cols as f32 * spacing).powi(2) + (rows as f32 * spacing).powi(2)).sqrt() + foot * 0.5;
+        let r = 0.5 * ((cols as f32 * sx).powi(2) + (rows as f32 * sz).powi(2)).sqrt() + foot * 0.25;
         (pals, models, r)
     }
 
@@ -276,8 +276,8 @@ fn main() {
                 let off = Offscreen::new(&cx.gpu.device, w, h);
                 for n in [1usize, 8, 16] {
                     let (pals, models, r) = cx.crowd(n, 0.3);
-                    let cam = cx.orbit(0.35, r, cx.height * 0.45, 0.42, aspect);
-                    cx.shot(&format!("crowd_{n:02}"), &off, &cam, &pals, &models, r * 1.8);
+                    let cam = cx.orbit(0.35, r * 0.8, cx.height * 0.4, 0.42, aspect);
+                    cx.shot(&format!("crowd_{n:02}"), &off, &cam, &pals, &models, r * 2.5);
                     println!("crowd {n}: {} draws, {} triangles", cx.cr.last_stats.0, cx.cr.last_stats.1);
                 }
             }
@@ -290,7 +290,7 @@ fn main() {
                     let aspect = w as f32 / h as f32;
                     for n in [1usize, 8, 16] {
                         let (_, _, r) = cx.crowd(n, 0.0);
-                        let cam = cx.orbit(0.35, r, cx.height * 0.45, 0.42, aspect);
+                        let cam = cx.orbit(0.35, r * 0.8, cx.height * 0.4, 0.42, aspect);
                         let mut times = Vec::with_capacity(frames);
                         let mut pose_ms = 0.0;
                         for f in 0..frames + 30 {
@@ -298,7 +298,7 @@ fn main() {
                             let s = Instant::now();
                             let (pals, models, r) = cx.crowd(n, t);
                             let pose = s.elapsed().as_secs_f64() * 1e3;
-                            cx.frame(&off, &cam, &pals, &models, r * 1.8);
+                            cx.frame(&off, &cam, &pals, &models, r * 2.5);
                             let _ = cx.gpu.device.poll(wgpu::PollType::wait_indefinitely());
                             if f >= 30 {
                                 times.push(s.elapsed().as_secs_f64() * 1e3);

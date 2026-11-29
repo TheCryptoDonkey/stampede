@@ -314,9 +314,16 @@ impl CharacterAsset {
         if materials.is_empty() {
             materials.push(Material { base: [0.8, 0.8, 0.8, 1.0], texture: None, double_sided: false });
         }
+        // Only base-colour images are decoded into RGBA and uploaded; the others
+        // (normal, metal/rough, emissive) are unused by this spike.
+        let used: Vec<bool> = (0..images.len()).map(|i| materials.iter().any(|m| m.texture == Some(i))).collect();
         let mut texture_bytes = 0;
         let mut imgs = Vec::new();
-        for d in &images {
+        for (i, d) in images.iter().enumerate() {
+            if !used[i] {
+                imgs.push(Image { w: 1, h: 1, rgba: vec![255; 4] });
+                continue;
+            }
             let mut im = to_rgba(d);
             while im.w > max_tex || im.h > max_tex {
                 im = box_down(&im);
@@ -530,7 +537,7 @@ pub struct CharLook {
 
 impl Default for CharLook {
     fn default() -> Self {
-        CharLook { toon: true, outline_px: 2.5, outline_color: [0.05, 0.04, 0.06] }
+        CharLook { toon: true, outline_px: 3.0, outline_color: [0.05, 0.04, 0.06] }
     }
 }
 
