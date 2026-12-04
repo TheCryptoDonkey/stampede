@@ -1159,6 +1159,9 @@ struct Targets {
 pub struct CharacterRenderer {
     format: wgpu::TextureFormat,
     depth_format: wgpu::TextureFormat,
+    /// Depth runs 1 at the near plane to 0 at the far plane (see
+    /// [`set_reversed_depth`](Self::set_reversed_depth)).
+    reversed_depth: bool,
     module: wgpu::ShaderModule,
     layout: wgpu::PipelineLayout,
     pipes: Vec<Pipes>,
@@ -1216,6 +1219,19 @@ impl CharacterRenderer {
     /// As [`new`](Self::new), with room for `instances` instances a frame (one
     /// joint-texture row of 16 KB each; capped by the device's largest 2D texture).
     /// A rider, a bird and its kit are three instances.
+    /// Use reversed depth: the passes this renderer shares clear depth to 0
+    /// and their projections put the near plane at 1 and the far plane at 0.
+    /// That spreads a float depth buffer's precision evenly over the view.
+    /// [`render`](Self::render) then clears its own depth to 0, so its
+    /// `view_proj` must be reversed too. Off by default.
+    pub fn set_reversed_depth(&mut self, reversed: bool) {
+        if self.reversed_depth != reversed {
+            self.reversed_depth = reversed;
+            // Pipelines are built on demand with the depth test baked in.
+            self.pipes.clear();
+        }
+    }
+
     pub fn with_capacity(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, depth_format: wgpu::TextureFormat, views: usize, instances: usize) -> CharacterRenderer {
         let capacity = (instances.max(1) as u32).min(device.limits().max_texture_dimension_2d);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1343,6 +1359,7 @@ impl CharacterRenderer {
         CharacterRenderer {
             format,
             depth_format,
+            reversed_depth: false,
             module,
             layout,
             pipes: Vec::new(),
@@ -1390,7 +1407,11 @@ impl CharacterRenderer {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: self.depth_format,
                     depth_write_enabled: Some(!blend),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    depth_compare: Some(if self.reversed_depth {
+                        wgpu::CompareFunction::Greater
+                    } else {
+                        wgpu::CompareFunction::Less
+                    }),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -1708,7 +1729,10 @@ impl CharacterRenderer {
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &t.depth,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(if self.reversed_depth { 0.0 } else { 1.0 }),
+                    store: wgpu::StoreOp::Discard,
+                }),
                 stencil_ops: None,
             }),
             ..Default::default()
