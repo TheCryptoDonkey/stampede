@@ -15,7 +15,7 @@ struct G {
     outline: vec4<f32>,
     // rgb fog colour (linear), w density
     fog: vec4<f32>,
-    // x: 1 = write gamma-encoded colour, 0 = linear
+    // x: 1 = write gamma-encoded colour, 0 = linear; y: sky rim strength (toon)
     misc: vec4<f32>,
 };
 
@@ -135,6 +135,12 @@ fn shade(in: VOut, front: bool, base: vec3<f32>) -> vec3<f32> {
         let fres = 1.0 - clamp(dot(n, v), 0.0, 1.0);
         let rim = smoothstep(0.62, 0.68, fres) * smoothstep(0.0, 0.25, ndl);
         col = col + base * g.sun_color.rgb * rim * 0.35;
+        // A soft sky rim on the shaded side: the silhouette holds against a dark
+        // or busy backdrop at range.
+        // It fades in with distance, so nothing up close (the rider's own bird) wears it.
+        let far = smoothstep(8.0, 25.0, distance(g.cam_pos.xyz, in.wpos));
+        let sky_rim = smoothstep(0.45, 0.85, fres) * (1.0 - smoothstep(-0.1, 0.3, ndl)) * far;
+        col = col + g.amb_sky.rgb * sky_rim * g.misc.y;
     } else {
         // Plain: wrapped sun and hemisphere light, close to the game's lit shader.
         let diffuse = clamp((ndl + 0.22) / 1.22, 0.0, 1.0);

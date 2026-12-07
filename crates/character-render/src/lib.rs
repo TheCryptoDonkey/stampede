@@ -1002,7 +1002,8 @@ struct Globals {
     outline: [f32; 4],
     /// rgb fog colour (linear), w fog density (0: none).
     fog: [f32; 4],
-    /// x: 1 = write gamma-encoded colour (a Unorm target), 0 = linear (an sRGB target).
+    /// x: 1 = write gamma-encoded colour (a Unorm target), 0 = linear (an sRGB target);
+    /// y: sky rim strength (toon).
     misc: [f32; 4],
 }
 
@@ -1033,11 +1034,15 @@ pub struct CharLook {
     /// height, never under 1 px so it holds in the mirror and at distance).
     pub outline_px: f32,
     pub outline_color: [f32; 3],
+    /// Toon only: strength of a sky-lit rim on the shaded side of the
+    /// silhouette (0: none), so a figure separates from a dark or busy
+    /// backdrop at range. It fades in from 8 to 25 m from the camera.
+    pub sky_rim: f32,
 }
 
 impl Default for CharLook {
     fn default() -> Self {
-        CharLook { toon: true, outline_px: 2.0, outline_color: [0.004, 0.003, 0.005] }
+        CharLook { toon: true, outline_px: 2.0, outline_color: [0.004, 0.003, 0.005], sky_rim: 0.0 }
     }
 }
 
@@ -1571,7 +1576,7 @@ impl CharacterRenderer {
             params: [if self.look.toon { 1.0 } else { 0.0 }, (self.look.outline_px * h / 720.0).max(1.0), w, h],
             outline: c3(self.look.outline_color),
             fog: [v.fog_color[0], v.fog_color[1], v.fog_color[2], v.fog_density.max(0.0)],
-            misc: [if v.encode_gamma { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+            misc: [if v.encode_gamma { 1.0 } else { 0.0 }, self.look.sky_rim.max(0.0), 0.0, 0.0],
         };
         let view = view.min(self.globals.len() - 1);
         queue.write_buffer(&self.globals[view], 0, bytemuck::bytes_of(&g));
