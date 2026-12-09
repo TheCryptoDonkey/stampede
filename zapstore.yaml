@@ -1,0 +1,18 @@
+# Zapstore listing, read by `zsp publish`. zsp uploads the release-signed APK to the
+# Blossom server in BLOSSOM_URL (https://files.decented.org) and signs as the
+# "decented releases" identity. The in-app "More games" catalogue and updater use this
+# game's own release channel (tools/release/release.json), not Zapstore.
+repository: https://github.com/decented/stampede
+release_source: /home/decented/.cache/stampede-android/out/stampede.apk
+
+name: Stampede
+summary: Laser-eyed ostrich racing
+description: |
+  An arcade kart racer starring laser-eyed ostriches. Race solo or with friends
+  nearby or online, no accounts and no ads. Native Rust, no game engine, and
+  your own Nostr identity when you want one.
+license: MIT
+website: https://github.com/decented/stampede
+tags: [game, racing, multiplayer, nostr]
+
+icon: ./app/android/res/mipmap-xxxhdpi/ic_launcher.png
