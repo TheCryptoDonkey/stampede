@@ -16,3 +16,4 @@ website: https://github.com/decented/stampede
 tags: [game, racing, multiplayer, nostr]
 
 icon: ./app/android/res/mipmap-xxxhdpi/ic_launcher.png
+metadata_sources: [github]
