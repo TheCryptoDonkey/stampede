@@ -122,8 +122,10 @@ default is the app's list). `ready` is printed once a relay has been connected f
 1.2 s, with the code, the relays and the announced addresses. The room stays open between
 races: 30 s after the results with no rematch, or as soon as everyone has left, it
 returns to the lobby so the code can be joined again, and a `phase` line says so.
-`--quic-port` fixes the UDP port; `--advertise IP:PORT` (repeatable) also announces a
-router or VPN port forward, and `--advertise-only` announces nothing else. A race starts
+Set `--quic-port` to the destination UDP port on this host when using a forward.
+`--advertise IP:PORT` (repeatable) announces a router or VPN port forward.
+`--advertise-only` announces only configured `--advertise` and `--relay-ingress`
+addresses. A race starts
 once `--players` humans are in and every human is ready, with bots filling the grid; the
 default is 1 with `--online` (8 with `--lan`). `--seconds 0`
 runs until SIGTERM or SIGINT, which close the room cleanly and exit 0. `--status ADDR:PORT`
@@ -137,14 +139,20 @@ port still busy), the page says why and the Keep keeps retrying until it can.
 #### Test a relayed room-code join
 
 Use `--online --test-identity --no-upnp --quic-port PORT --relay-ingress IP:PORT`
-on the headless host. The relay ingress must already forward UDP to that host
-port over an operator-managed tunnel. Direct candidates keep their priority.
+on the headless host. The relay ingress needs a public unicast address and a UDP
+port of at least 1024. An IPv6 ingress needs a dual-stack host socket. The relay
+must already forward UDP to the host's fixed `--quic-port` over an operator-managed
+tunnel, and its address and port must differ from each `--advertise` entry.
+Direct candidates keep their priority.
 Use the same room code from either route. To verify the relayed path on its
-own, add `--advertise-only` and leave `--advertise` unset.
+own, add `--advertise-only` and leave both `--advertise` and the
+`STAMPEDE_ADVERTISE` environment variable unset.
 
 Select the Nostr signalling relay with `--relay` and your address observer
-with `--stun HOST:PORT` on both host and probe. The unchanged defaults are
-used when those flags are omitted. For a direct-only comparison, omit
+with one `--stun HOST:PORT` on each of the host and probe. Use `[IPv6]:PORT`
+for an IPv6 literal. The defaults apply when those flags are omitted. The host
+warns on stderr if an explicit observer produces no advertised STUN candidate
+while discovery is enabled. For a direct-only comparison, omit
 `--relay-ingress` and keep `--no-upnp`.
 
 #### Net report (`net-report`)
@@ -173,9 +181,9 @@ at most 3600) counts from being seated. The bot readies up in each lobby and for
 and drives with the native bot. It uses a throwaway test identity, so `--test-identity` is
 required. Ctrl-C ends the run early and still prints the line. Nothing else goes to stdout,
 and the line has no room address, code, token, invite or identity: only numbers and the path
-kind. A UDP fallback is reported as `relayed`. `first_snapshot_ms` measures
-time from starting the join to the first gameplay snapshot, or is null when
-none arrived.
+kind. A UDP fallback is reported as `relayed`. `time_to_seated_ms` measures from
+starting the join to being seated. `first_snapshot_ms` also includes the lobby
+wait, ready-up and race start lead. Each field is null if its milestone was not reached.
 
 An invite link is a secret. It is never printed: not in the line, not in an error (a link that
 cannot be read gets only "The invite link could not be read") or in the optional trace. Put
@@ -476,10 +484,10 @@ let mut s = ClientSession::new(Box::new(link), "Ann", 3);
 `join_invite` finds the Keep on relay tags derived from the secret, and pins the Keep:
 only a host whose welcome is signed by `host_key` is joined, otherwise the join fails
 before the player says who they are (`QuicClient::failed_join`). The session then asks
-the player to confirm the host as for a code join. Failure is the same
-"Code not found" text as a code that does not exist when the invite was revoked or
-expired (the Keep stops answering), and the host leaving when it refused the player
-after the handshake (an invite that belongs to someone else, or a revoke).
+the player to confirm the host as for a code join. An expired or revoked invite can
+leave the Keep silent. A relay can also reject the join offer. When the join gives
+up in either case the app says it couldn't reach the Keep. A refusal after the
+handshake can look like the host leaving.
 The joiner must send a My Signet approval as for any join. Other exports for the
 Keep's side: `Admission`, `InviteId`, `JoinInfo`, `QuicHost::set_admission_gate`
 (a closure run after the persona check that may refuse, with the joiner's verified

@@ -722,6 +722,7 @@ fn kind_label(kind: &str) -> &'static str {
         "stun" => "public address",
         "upnp" => "router port",
         "v6" => "IPv6",
+        "relay" => "UDP relay",
         _ => "announced",
     }
 }

@@ -97,7 +97,7 @@ fn a_link_is_never_quoted_when_the_subcommand_is_left_out() {
     // A link as the value of every option that takes one, in each of the older modes.
     for mode in [&["--bench"][..], &["--smoke"], &["--lan", "--test-identity"], &["--online", "--test-identity"], &[]] {
         for option in [
-            "--relay", "--name", "--data-dir", "--standby", "--status", "--status-host", "--advertise",
+            "--relay", "--stun", "--relay-ingress", "--name", "--data-dir", "--standby", "--status", "--status-host", "--advertise",
             "--seconds", "--bots", "--players", "--rooms", "--seed", "--laps", "--lan-port",
             "--lobby-seconds", "--quic-port",
         ] {

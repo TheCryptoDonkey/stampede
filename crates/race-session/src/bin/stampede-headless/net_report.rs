@@ -30,7 +30,7 @@ pub const HELP: &str = "stampede-headless net-report --test-identity (--addr IP:
                       is a secret: it is never printed. A guest pass is used up by the first run
   --lan               join the first room found on the local network
   --relay             replaces the default relay list for --code or --link
-  --stun              replaces the default address observers for --code or --link
+  --stun HOST:PORT    replaces the default address observers for --code or --link (once; [IPv6]:PORT for IPv6)
   Ctrl-C ends the run early and still prints the line.";
 
 /// How long to wait to be seated before giving up.
@@ -101,7 +101,7 @@ pub fn parse(input: impl IntoIterator<Item = String>) -> Result<Option<Options>,
             }
             "--lan" => lan = true,
             "--relay" => relays.push(super::parse_relay(&value("--relay")?)?),
-            "--stun" => stun = Some(super::parse_stun(value("--stun")?)?),
+            "--stun" => super::set_stun(&mut stun, value("--stun")?)?,
             "--seconds" => {
                 let text = value("--seconds")?;
                 seconds = text
@@ -268,7 +268,8 @@ fn play(link: QuicClient, seconds: f64) -> Result<serde_json::Value, String> {
     let mut rematch_readied = false;
     let mut ended = "time";
     loop {
-        let now = begin.elapsed().as_millis() as u64;
+        let tick = Instant::now();
+        let now = tick.duration_since(begin).as_millis() as u64;
         client.update(now, controls(&client));
         if first_snapshot_ms.is_none() && client.stats().snapshots > 0 {
             first_snapshot_ms = Some(now);
@@ -300,7 +301,7 @@ fn play(link: QuicClient, seconds: f64) -> Result<serde_json::Value, String> {
         }
         let phase = client.phase().clone();
         if !matches!(phase, ClientPhase::Connecting(_)) {
-            let seated_at = *seated.get_or_insert_with(Instant::now);
+            let seated_at = *seated.get_or_insert(tick);
             if last_link.is_none_or(|at| at.elapsed() >= LINK_EVERY) {
                 last_link = Some(Instant::now());
                 let stats = client.link_stats();
@@ -364,6 +365,7 @@ fn play(link: QuicClient, seconds: f64) -> Result<serde_json::Value, String> {
     });
     let mut report = summary.to_json(ran, path_name(*path.lock().unwrap()), counters);
     report["ended"] = ended.into();
+    report["time_to_seated_ms"] = seated.map(|at| at.duration_since(begin).as_millis() as u64).into();
     report["first_snapshot_ms"] = first_snapshot_ms.into();
     client.leave();
     Ok(report)
@@ -408,6 +410,13 @@ mod tests {
     }
 
     #[test]
+    fn a_probe_accepts_one_stun_observer_for_a_room_code() {
+        let args = "--test-identity --code ABCDEF --stun [2001:db8::1]:3478";
+        assert_eq!(parse_line(args).unwrap().unwrap().stun.as_deref(), Some("[2001:db8::1]:3478"));
+        assert_eq!(parse_line(&format!("{args} --stun stun.example:3478")).err().as_deref(), Some("Use --stun only once"));
+    }
+
+    #[test]
     fn a_link_never_appears_in_an_error() {
         let link = race_session::format_invite_link(&HOST_KEY, &SECRET);
         let near = &link[..link.len() - 2];
@@ -421,6 +430,7 @@ mod tests {
             format!("--test-identity --code {link}"),
             format!("--test-identity --addr {link} --token abc"),
             format!("--test-identity --code ABCDEF --relay {link}"),
+            format!("--test-identity --code ABCDEF --stun {link}"),
             format!("--test-identity --code ABCDEF --seconds {link}"),
             "--test-identity --link".to_string(),
         ] {

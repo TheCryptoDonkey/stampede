@@ -201,6 +201,11 @@ fn check(out: &str, err: &str, ok: bool, addr: &str, token: &str) -> Result<Stri
     }
     let v: serde_json::Value =
         serde_json::from_str(out.trim()).map_err(|e| format!("not JSON: {e}"))?;
+    let seated = v["time_to_seated_ms"].as_u64().ok_or("missing time to seated")?;
+    let first_snapshot = v["first_snapshot_ms"].as_u64().ok_or("missing time to first race snapshot")?;
+    if seated > first_snapshot {
+        return Err(format!("first race snapshot at {first_snapshot} ms precedes seating at {seated} ms"));
+    }
     let num = |path: &[&str]| -> Result<f64, String> {
         let mut at = &v;
         for key in path {
