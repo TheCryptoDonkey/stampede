@@ -18,7 +18,9 @@ use crate::ui::screens::garage::GarageScreen;
 use crate::ui::screens::join::JoinScreen;
 use crate::ui::screens::lobby::LobbyScreen;
 use crate::ui::screens::{Ctx, Screen, Transition};
+use decented_net::{FailReason, JoinStage};
 use race_core::{BotLevel, TrackId};
+use race_session::net::join_failure_text;
 use race_session::{HostConfig, HostPhase};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -534,13 +536,15 @@ struct NoAnswer {
     clock: LoopClock,
     until: u64,
     sent: bool,
+    invite: bool,
 }
 
 impl ClientTransport for NoAnswer {
     fn poll(&mut self) -> Option<ClientNetEvent> {
         if !self.sent && self.clock.now_ms() >= self.until {
             self.sent = true;
-            return Some(ClientNetEvent::Failed("Code not found (check the code, or the host may have started). [FindingHost]".into()));
+            let why = join_failure_text(&FailReason::NoAnswer, JoinStage::FindingHost, self.invite);
+            return Some(ClientNetEvent::Failed(why));
         }
         None
     }
@@ -564,9 +568,9 @@ fn a_join_by_code_is_retried_until_the_host_answers() {
         t2.set(t2.get() + 1);
         let n = t2.get();
         let link: Box<dyn ClientTransport> = if n < 3 {
-            // The first two offers are lost: "Code not found" after 10 s each.
+            // The first two offers are lost: no answer after 10 s each.
             let now = clock.now_ms();
-            Box::new(NoAnswer { clock: clock.clone(), until: now + 10_000, sent: false })
+            Box::new(NoAnswer { clock: clock.clone(), until: now + 10_000, sent: false, invite: false })
         } else {
             Box::new(hub.connect(LoopbackConfig::PERFECT))
         };
@@ -597,7 +601,7 @@ fn a_join_by_code_stops_retrying_and_says_so() {
     let mut joiner = Phone::new("joiner");
     joiner.engine.router.apply(Transition::Push(Box::new(JoinScreen::with_code("KWTQPM").with_connector(move |_| {
         t2.set(t2.get() + 1);
-        let link = NoAnswer { clock: clock.clone(), until: clock.now_ms() + 10_000, sent: false };
+        let link = NoAnswer { clock: clock.clone(), until: clock.now_ms() + 10_000, sent: false, invite: false };
         Ok(OnlineSession::from_parts(ClientSession::new(Box::new(link), "Joiner", 2), None, clock.clone()))
     }))));
     for _ in 0..(80 * 1000 / STEP_MS) {
@@ -1044,7 +1048,7 @@ fn a_keep_that_does_not_answer_is_not_saved() {
     let dir = joiner.engine.svc.data_dir.clone();
     let _ = std::fs::remove_dir_all(&dir);
     joiner.engine.router.apply(Transition::Push(Box::new(JoinScreen::with_target(crate::keeps::JoinTarget::Invite { host_key: [0; 32], secret: [0; 32] }).with_invite_connector(move |_, _| {
-        let link = NoAnswer { clock: clock.clone(), until: clock.now_ms() + 10_000, sent: false };
+        let link = NoAnswer { clock: clock.clone(), until: clock.now_ms() + 10_000, sent: false, invite: true };
         Ok(OnlineSession::from_parts(ClientSession::new(Box::new(link), "Joiner", 2), None, clock.clone()))
     }))));
     for _ in 0..30 {
@@ -1068,9 +1072,14 @@ fn a_full_or_started_room_is_not_retried() {
     for why in ["Room full.", "That game has already started.", "The host is running a different version of the app.", "That isn't a valid room code."] {
         assert!(!crate::ui::screens::join::is_transient(why), "{why}");
     }
-    let invite = format!("{} [FindingHost]", race_session::INVITE_NO_ANSWER);
-    for why in [invite.as_str(), "Code not found (check the code, or the host may have started). [FindingHost]", "Couldn't reach the internet meeting points (relays). [Preparing]", "Found the host but couldn't connect to it."] {
-        assert!(crate::ui::screens::join::is_transient(why), "{why}");
+    for (reason, stage, invite) in [
+        (FailReason::NoAnswer, JoinStage::FindingHost, false),
+        (FailReason::NoAnswer, JoinStage::FindingHost, true),
+        (FailReason::RelayUnreachable, JoinStage::Preparing, false),
+        (FailReason::PunchFailed, JoinStage::Connecting, false),
+    ] {
+        let why = join_failure_text(&reason, stage, invite);
+        assert!(crate::ui::screens::join::is_transient(&why), "{why}");
     }
 }
 

@@ -184,9 +184,8 @@ pub fn describe(target: &JoinTarget) -> String {
 /// they share [`UNREACHABLE`]; anything else (no sign-in, full, wrong version)
 /// keeps its own text. `why` is the join screen's failure text.
 pub fn invite_failure_text(why: &str) -> String {
-    const LIKE_NOT_FOUND: [&str; 7] = [
+    const LIKE_NOT_FOUND: [&str; 6] = [
         race_session::INVITE_NO_ANSWER,
-        "Code not found",
         "didn't let us in",
         "didn't answer over the link",
         "That's taking too long",
@@ -453,7 +452,6 @@ mod tests {
     #[test]
     fn an_unreachable_keep_is_never_called_a_missing_code() {
         for why in [
-            "Code not found (check the code, or the host may have started).",
             race_session::INVITE_NO_ANSWER,
             race_session::INVITE_NOT_ADMITTED,
             "The host didn't let us in (the code may be out of date).",
@@ -464,7 +462,6 @@ mod tests {
         ] {
             let text = invite_failure_text(why);
             assert_eq!(text, UNREACHABLE, "{why}");
-            assert!(!text.contains("Code not found"));
         }
         assert_eq!(invite_failure_text("Sign in with My Signet to play."), "Sign in with My Signet to play.");
         assert_eq!(invite_failure_text("Room full. Ask the host to make space, or start your own game."), "Room full. Ask the host to make space, or start your own game.");

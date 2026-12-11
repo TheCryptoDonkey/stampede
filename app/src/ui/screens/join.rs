@@ -12,6 +12,7 @@ use crate::ui::icons::Icon;
 use crate::ui::widgets::{self, Btn, S2, S3};
 use crate::ui::{feedback, theme};
 use decented_net::room::{self, ALPHABET, CODE_LEN};
+use decented_net::FailReason;
 use egui::{pos2, vec2, Align2, Color32, Rect, Stroke};
 use race_session::ClientPhase;
 
@@ -26,7 +27,16 @@ pub const RETRY_BUDGET_SECS: f32 = 35.0;
 /// wrong version, or an unverified host.)
 pub fn is_transient(why: &str) -> bool {
     let base = online::friendly_failure(why);
-    [race_session::INVITE_NO_ANSWER, "Code not found", "Couldn't reach the internet meeting points", "Found the host but couldn't connect", "didn't answer over the link", "Network problem"].iter().any(|m| base.contains(m))
+    base == FailReason::NoAnswer.to_string()
+        || [
+            race_session::INVITE_NO_ANSWER,
+            "Couldn't reach the internet meeting points",
+            "Found the host but couldn't connect",
+            "didn't answer over the link",
+            "Network problem",
+        ]
+        .iter()
+        .any(|message| base.contains(message))
 }
 
 /// What Paste says when the clipboard holds no room code.
@@ -140,7 +150,7 @@ impl JoinScreen {
 
     /// A failed attempt (screenshots).
     pub fn failed_sample() -> JoinScreen {
-        JoinScreen { code: "KWTQPM".into(), stage: Stage::Failed("Code not found (check the code, or the host may have started).".into()), ..JoinScreen::new() }
+        JoinScreen { code: "KWTQPM".into(), stage: Stage::Failed(FailReason::NoAnswer.to_string()), ..JoinScreen::new() }
     }
 
     /// Six letters typed (screenshots).
