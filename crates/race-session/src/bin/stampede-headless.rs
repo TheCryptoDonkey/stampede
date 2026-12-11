@@ -63,7 +63,10 @@ struct Args {
     online: bool,
     /// `--relay`, in order; empty = the default relay list.
     relays: Vec<String>,
+    stun: Option<String>,
+    no_upnp: bool,
     quic_port: u16,
+    relay_ingress: Option<SocketAddr>,
     advertise: Vec<SocketAddr>,
     advertise_only: bool,
     /// `--status`: where the status page listens.
@@ -78,17 +81,20 @@ const HELP: &str = "stampede-headless net-report --test-identity (--addr IP:PORT
 stampede-headless --bench [--bots 8] [--rooms N] [--seconds 60] [--seed 42] [--laps 3]
 stampede-headless --smoke [--players 8]
 stampede-headless --lan --test-identity [--name NAME] [--players N] [--bots N] [--seconds 60] [--lan-port PORT]
-stampede-headless --online --test-identity [--data-dir DIR] [--relay wss://URL]... [--quic-port PORT] [--advertise IP:PORT]... [--advertise-only] [--status ADDR:PORT [--status-host NAME]] [--name NAME] [--players N] [--bots N] [--seconds 0] [--lan-port PORT]
+stampede-headless --online --test-identity [--data-dir DIR] [--relay wss://URL]... [--stun HOST:PORT] [--no-upnp] [--quic-port PORT] [--relay-ingress IP:PORT] [--advertise IP:PORT]... [--advertise-only] [--status ADDR:PORT [--status-host NAME]] [--name NAME] [--players N] [--bots N] [--seconds 0] [--lan-port PORT]
 stampede-headless --migration-host --test-identity --data-dir DIR --standby PUBKEY_HEX|any [--lobby-seconds 30] [--lan-port PORT] [--players 8] [--bots 0] [--laps 3] [--seconds 60]
 
 --online is a --lan room that is also open to phones anywhere by its 6-letter room code, a Keep.
   The room stays open between races: 30 s after the results, or as soon as everyone has left,
   it returns to the lobby so the code can be joined again.
   --relay URL        a wss:// relay for the room code (repeatable; default: the app's relay list)
-  --quic-port PORT   the UDP port the room listens on (0 = any); set it to a forwarded port
+  --stun HOST:PORT   replace the default STUN observers
+  --no-upnp          host without requesting a router UDP mapping
+  --quic-port PORT   the UDP port the room listens on (0 = any)
+  --relay-ingress IP:PORT  advertise an operator-run UDP relay to this room's fixed QUIC port
   --advertise IP:PORT  also announce this address, e.g. a router or VPN port forward (repeatable)
-  --advertise-only   announce only the --advertise addresses (no LAN, STUN, UPnP or IPv6 discovery,
-                     no nearby beacon)
+  --advertise-only   announce only --advertise and --relay-ingress addresses, with LAN, STUN,
+                     UPnP and IPv6 discovery and the nearby beacon disabled
                      STAMPEDE_ADVERTISE=IP:PORT[,IP:PORT] in the environment adds to --advertise
   --players N        start a race once N humans are in and every human is ready (bots fill the
                      grid); default 1 with --online, 8 with --lan
@@ -258,7 +264,10 @@ fn parse_args(
         lobby_seconds: 30,
         online: false,
         relays: Vec::new(),
+        stun: None,
+        no_upnp: false,
         quic_port: 0,
+        relay_ingress: None,
         advertise: Vec::new(),
         advertise_only: false,
         status: None,
@@ -294,13 +303,18 @@ fn parse_args(
                 result.advertise_only = true;
                 continue;
             }
+            "--no-upnp" => {
+                result.no_upnp = true;
+                continue;
+            }
             "--help" | "-h" => {
                 result.help = true;
                 return Ok(result);
             }
             "--bots" | "--players" | "--rooms" | "--seconds" | "--seed" | "--laps" | "--name"
             | "--lan-port" | "--data-dir" | "--standby" | "--lobby-seconds" | "--relay"
-            | "--quic-port" | "--advertise" | "--status" | "--status-host" => input
+            | "--quic-port" | "--advertise" | "--status" | "--status-host" | "--stun"
+            | "--relay-ingress" => input
                 .next()
                 .ok_or_else(|| format!("Missing value for {flag}"))?,
             _ => {
@@ -345,7 +359,9 @@ fn parse_args(
                     result.relays.push(relay);
                 }
             }
+            "--stun" => result.stun = Some(parse_stun(value)?),
             "--quic-port" => result.quic_port = value.parse().map_err(|_| invalid())?,
+            "--relay-ingress" => result.relay_ingress = Some(value.parse().map_err(|_| invalid())?),
             "--advertise" => {
                 let address: SocketAddr = value.parse().map_err(|_| invalid())?;
                 if !result.advertise.contains(&address) {
@@ -387,9 +403,17 @@ fn parse_args(
         }
     };
     if !result.online
-        && (!result.relays.is_empty() || !result.advertise.is_empty() || result.advertise_only)
+        && (!result.relays.is_empty()
+            || result.stun.is_some()
+            || result.no_upnp
+            || result.relay_ingress.is_some()
+            || !result.advertise.is_empty()
+            || result.advertise_only)
     {
-        return Err("--relay, --advertise and --advertise-only need --online".into());
+        return Err("--relay, --stun, --no-upnp, --relay-ingress and --advertise options need --online".into());
+    }
+    if result.relay_ingress.is_some() && result.quic_port == 0 {
+        return Err("--relay-ingress needs a fixed --quic-port".into());
     }
     if result.status_host.is_some() && result.status.is_none() {
         return Err("--status-host needs --status".into());
@@ -398,8 +422,8 @@ fn parse_args(
     if result.online && !result.players_set {
         result.players = 1;
     }
-    if result.advertise_only && result.advertise.is_empty() {
-        return Err("--advertise-only needs at least one --advertise".into());
+    if result.advertise_only && result.advertise.is_empty() && result.relay_ingress.is_none() {
+        return Err("--advertise-only needs --advertise or --relay-ingress".into());
     }
     if result.mode != Mode::Lan && (result.quic_port != 0 || result.status.is_some()) {
         return Err("--quic-port and --status need --lan or --online".into());
@@ -640,9 +664,19 @@ impl HostTransport for NetworkHost {
     }
 }
 
-/// The room's network settings: nearby only (no relays, no STUN) unless
-/// `--online`, then the relays and STUN as the app has them, with the
-/// `--relay`, `--quic-port` and `--advertise` choices.
+fn parse_stun(endpoint: String) -> Result<String, String> {
+    if endpoint.rsplit_once(':').is_some_and(|(host, port)| {
+        !host.is_empty()
+            && !host.contains(char::is_whitespace)
+            && port.parse::<std::num::NonZeroU16>().is_ok()
+    }) {
+        Ok(endpoint)
+    } else {
+        Err("--stun needs HOST:PORT with a nonzero UDP port".into())
+    }
+}
+
+/// Use app defaults for online rooms unless the operator supplies endpoints.
 fn room_net(args: &Args) -> NetConfig {
     let mut net = race_session::net_config(std::env::temp_dir());
     if args.online {
@@ -654,7 +688,12 @@ fn room_net(args: &Args) -> NetConfig {
     } else {
         net = net.lan_only();
     }
+    if let Some(stun) = &args.stun {
+        net.stun = vec![stun.clone()];
+    }
+    net.vpn_active |= args.no_upnp;
     net.quic_port = args.quic_port;
+    net.advertise_relay = args.relay_ingress;
     net.advertise = args.advertise.clone();
     net.advertise_only = args.advertise_only;
     net.host_has_player = false;
@@ -1817,6 +1856,25 @@ mod tests {
             parse_relay("ws://example.invalid").unwrap_err(),
             "Relays must use wss:// (encrypted): ws://example.invalid"
         );
+    }
+
+    #[test]
+    fn online_udp_relay_keeps_direct_discovery_with_an_operator_stun_observer() {
+        let args = parse(
+            "--online --test-identity --no-upnp --stun stun.example:3478 \
+             --quic-port 47800 --relay-ingress 203.0.113.10:47801",
+        )
+        .unwrap();
+        let net = room_net(&args);
+        assert_eq!(net.stun, ["stun.example:3478"]);
+        assert!(net.vpn_active);
+        assert_eq!(net.quic_port, 47800);
+        assert_eq!(net.advertise_relay, Some("203.0.113.10:47801".parse().unwrap()));
+        assert!(!net.advertise_only);
+        assert!(refused("--online --test-identity --relay-ingress 203.0.113.10:47801")
+            .contains("--quic-port"));
+        assert!(refused("--lan --test-identity --stun stun.example:3478").contains("--online"));
+        assert!(refused("--online --test-identity --stun stun.example:0").contains("--stun"));
     }
 
     #[test]

@@ -17,7 +17,7 @@ use serde_json::json;
 
 use super::{looks_like_link, shown_option_name};
 
-pub const HELP: &str = "stampede-headless net-report --test-identity (--addr IP:PORT --token TOKEN | --code CODE | --link LINK | --lan) [--relay wss://URL]... [--seconds 300]
+pub const HELP: &str = "stampede-headless net-report --test-identity (--addr IP:PORT --token TOKEN | --code CODE | --link LINK | --lan) [--relay wss://URL]... [--stun HOST:PORT] [--seconds 300]
 
   Joins the room as a bot, plays for --seconds once seated (default 300, at most 3600) and prints
   one JSON line: round trip, packets lost, snapshot gaps and jitter, snapshots missing, and the
@@ -30,6 +30,7 @@ pub const HELP: &str = "stampede-headless net-report --test-identity (--addr IP:
                       is a secret: it is never printed. A guest pass is used up by the first run
   --lan               join the first room found on the local network
   --relay             replaces the default relay list for --code or --link
+  --stun              replaces the default address observers for --code or --link
   Ctrl-C ends the run early and still prints the line.";
 
 /// How long to wait to be seated before giving up.
@@ -52,6 +53,7 @@ enum Target {
 pub struct Options {
     target: Target,
     relays: Vec<String>,
+    stun: Option<String>,
     seconds: f64,
 }
 
@@ -62,6 +64,7 @@ pub fn parse(input: impl IntoIterator<Item = String>) -> Result<Option<Options>,
     let mut link = None;
     let mut lan = false;
     let mut relays = Vec::new();
+    let mut stun = None;
     let mut seconds = 300.0;
     let mut test_identity = false;
     let mut input = input.into_iter();
@@ -98,6 +101,7 @@ pub fn parse(input: impl IntoIterator<Item = String>) -> Result<Option<Options>,
             }
             "--lan" => lan = true,
             "--relay" => relays.push(super::parse_relay(&value("--relay")?)?),
+            "--stun" => stun = Some(super::parse_stun(value("--stun")?)?),
             "--seconds" => {
                 let text = value("--seconds")?;
                 seconds = text
@@ -131,12 +135,13 @@ pub fn parse(input: impl IntoIterator<Item = String>) -> Result<Option<Options>,
             )
         }
     };
-    if !relays.is_empty() && !matches!(target, Target::Code(_) | Target::Link(..)) {
-        return Err("--relay goes with --code or --link".into());
+    if (!relays.is_empty() || stun.is_some()) && !matches!(target, Target::Code(_) | Target::Link(..)) {
+        return Err("--relay and --stun go with --code or --link".into());
     }
     Ok(Some(Options {
         target,
         relays,
+        stun,
         seconds,
     }))
 }
@@ -176,6 +181,7 @@ fn path_name(path: Option<LinkPath>) -> &'static str {
     match path {
         Some(LinkPath::Lan) => "lan",
         Some(LinkPath::Direct) => "direct",
+        Some(LinkPath::Relayed) => "relayed",
         Some(LinkPath::Bluetooth) => "bluetooth",
         Some(LinkPath::Local) => "local",
         None => "unknown",
@@ -208,6 +214,7 @@ fn first_nearby_room(net: &decented_net::NetConfig) -> Result<decented_net::LanR
 }
 
 pub fn run(options: Options) -> Result<(), String> {
+    super::keep::trace_join();
     let identity = super::signed_test_identity()?;
     ctrlc::set_handler(|| super::STOP.store(true, std::sync::atomic::Ordering::Relaxed))
         .map_err(|e| format!("Cannot watch for SIGTERM and SIGINT: {e}"))?;
@@ -215,6 +222,9 @@ pub fn run(options: Options) -> Result<(), String> {
     if !options.relays.is_empty() {
         online.relays = options.relays.clone();
         online.relay_fallback = false;
+    }
+    if let Some(stun) = options.stun {
+        online.stun = vec![stun];
     }
     let link = match &options.target {
         Target::Addr(addr, token) => {
@@ -252,6 +262,7 @@ fn play(link: QuicClient, seconds: f64) -> Result<serde_json::Value, String> {
 
     let begin = Instant::now();
     let mut seated: Option<Instant> = None;
+    let mut first_snapshot_ms = None;
     let mut last_link: Option<Instant> = None;
     let mut readied = false;
     let mut rematch_readied = false;
@@ -259,6 +270,9 @@ fn play(link: QuicClient, seconds: f64) -> Result<serde_json::Value, String> {
     loop {
         let now = begin.elapsed().as_millis() as u64;
         client.update(now, controls(&client));
+        if first_snapshot_ms.is_none() && client.stats().snapshots > 0 {
+            first_snapshot_ms = Some(now);
+        }
         match client.phase() {
             ClientPhase::Connecting(_) => {
                 if begin.elapsed() > JOIN_LIMIT {
@@ -350,6 +364,7 @@ fn play(link: QuicClient, seconds: f64) -> Result<serde_json::Value, String> {
     });
     let mut report = summary.to_json(ran, path_name(*path.lock().unwrap()), counters);
     report["ended"] = ended.into();
+    report["first_snapshot_ms"] = first_snapshot_ms.into();
     client.leave();
     Ok(report)
 }

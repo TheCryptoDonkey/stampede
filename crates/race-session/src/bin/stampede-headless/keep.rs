@@ -413,6 +413,19 @@ impl log::Log for Stderr {
 /// call (another logger already set) changes nothing.
 pub fn capture_announced() {
     let filter = Filter::parse(std::env::var("RUST_LOG").ok().as_deref());
+    install_stderr(filter);
+}
+
+/// A net report can opt into address-free connection stages only.
+pub fn trace_join() {
+    let filter = Filter::parse(std::env::var("RUST_LOG").ok().as_deref());
+    let level = filter.level_for("fray_join");
+    if level != log::LevelFilter::Off {
+        install_stderr(Filter { all: Some(log::LevelFilter::Off), targets: vec![("fray_join".into(), level)] });
+    }
+}
+
+fn install_stderr(filter: Filter) {
     let finest = filter.finest();
     let logger = Box::leak(Box::new(Stderr { filter, budget: Mutex::new(Budget { second: 0, printed: 0, held_back: 0 }) }));
     if log::set_logger(logger).is_ok() {

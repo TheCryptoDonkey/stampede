@@ -134,6 +134,19 @@ whose `Host` is an IP address or `localhost` (or the name given by `--status-hos
 page cannot reach it through a DNS name of its own. If a new room cannot be hosted (a fixed
 port still busy), the page says why and the Keep keeps retrying until it can.
 
+#### Test a relayed room-code join
+
+Use `--online --test-identity --no-upnp --quic-port PORT --relay-ingress IP:PORT`
+on the headless host. The relay ingress must already forward UDP to that host
+port over an operator-managed tunnel. Direct candidates keep their priority.
+Use the same room code from either route. To verify the relayed path on its
+own, add `--advertise-only` and leave `--advertise` unset.
+
+Select the Nostr signalling relay with `--relay` and your address observer
+with `--stun HOST:PORT` on both host and probe. The unchanged defaults are
+used when those flags are omitted. For a direct-only comparison, omit
+`--relay-ingress` and keep `--no-upnp`.
+
 #### Net report (`net-report`)
 
 One command that joins a room as a bot, plays for a set time and prints one JSON line of
@@ -142,10 +155,14 @@ compared with numbers:
 
 ```sh
 stampede-headless net-report --test-identity --addr IP:PORT --token TOKEN --seconds 60
-stampede-headless net-report --test-identity --code ABCDEF [--relay wss://URL]... --seconds 60
-stampede-headless net-report --test-identity --link 'stampede://keep/KEEP_KEY/INVITE_SECRET' [--relay wss://URL]... --seconds 60
+stampede-headless net-report --test-identity --code ABCDEF [--relay wss://URL]... [--stun HOST:PORT] --seconds 60
+stampede-headless net-report --test-identity --link 'stampede://keep/KEEP_KEY/INVITE_SECRET' [--relay wss://URL]... [--stun HOST:PORT] --seconds 60
 stampede-headless net-report --test-identity --lan --seconds 60
 ```
+
+Set `RUST_LOG=off,fray_join=debug` to print connection stages on stderr. The
+trace is limited to `fray_join` and contains no addresses or credentials.
+The measurement report still goes to stdout.
 
 `--addr` and `--token` join a host at a known address (a LAN or localhost room); `--code` joins
 by room code over the relays; `--link` joins a Keep by an invite link, over the relays, the way
@@ -156,10 +173,12 @@ at most 3600) counts from being seated. The bot readies up in each lobby and for
 and drives with the native bot. It uses a throwaway test identity, so `--test-identity` is
 required. Ctrl-C ends the run early and still prints the line. Nothing else goes to stdout,
 and the line has no room address, code, token, invite or identity: only numbers and the path
-kind.
+kind. A UDP fallback is reported as `relayed`. `first_snapshot_ms` measures
+time from starting the join to the first gameplay snapshot, or is null when
+none arrived.
 
 An invite link is a secret. It is never printed: not in the line, not in an error (a link that
-cannot be read gets only "The invite link could not be read"), and the tool writes no log. Put
+cannot be read gets only "The invite link could not be read") or in the optional trace. Put
 it in single quotes, and know that it is visible in the process list of the machine while the
 command runs. Each run is a new throwaway person to the Keep, so a guest pass is used up by the
 first run (the Keep then refuses the same link to anyone else), and a personal invite, which is

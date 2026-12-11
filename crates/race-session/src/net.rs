@@ -60,7 +60,7 @@ pub fn join_invite(cfg: &NetConfig, id: &Identity, secret: &[u8; 32], host_key: 
 }
 
 /// What a Keep that does not answer an invite join, or turns it away, means
-/// to the player. Fray words those for a code join ("Code not found"); an
+/// to the player. Fray words those for a room code join; an
 /// invite has no code, and a revoked invite gets no answer at all.
 pub const INVITE_NO_ANSWER: &str = "The Keep didn't answer. The invite may have been revoked, or the Keep is offline.";
 pub const INVITE_NOT_ADMITTED: &str = "The Keep didn't let us in. The invite may have been revoked.";
@@ -226,6 +226,7 @@ impl HostTransport for QuicHost {
                     let path = match path {
                         PathKind::Lan => LinkPath::Lan,
                         PathKind::Direct => LinkPath::Direct,
+                        PathKind::Relayed => LinkPath::Relayed,
                         PathKind::Virtual => LinkPath::Bluetooth,
                     };
                     if let Some(gate) = self.gate.as_mut() {
@@ -651,6 +652,7 @@ impl ClientTransport for QuicClient {
                 self.path = Some(match path {
                     PathKind::Lan => LinkPath::Lan,
                     PathKind::Direct => LinkPath::Direct,
+                    PathKind::Relayed => LinkPath::Relayed,
                     PathKind::Virtual => LinkPath::Bluetooth,
                 });
                 match check_persona(attestation.as_deref(), &host_pubkey, unix_now()) {
@@ -756,10 +758,10 @@ mod failure_text_tests {
         assert_eq!(refused, format!("{INVITE_NOT_ADMITTED} [Connecting]"));
         assert!(!refused.contains("code"));
         // Other reasons, and every code join, keep Fray's words.
-        assert_eq!(join_failure_text(&FailReason::RoomFull, JoinStage::Connecting, true), "Room full. [Connecting]");
+        assert_eq!(join_failure_text(&FailReason::RoomFull, JoinStage::Connecting, true), format!("{} [Connecting]", FailReason::RoomFull));
         assert_eq!(
             join_failure_text(&FailReason::NoAnswer, JoinStage::FindingHost, false),
-            "Code not found (check the code, or the host may have started). [FindingHost]"
+            format!("{} [FindingHost]", FailReason::NoAnswer)
         );
         assert_eq!(
             join_failure_text(&FailReason::NotAdmitted, JoinStage::Connecting, false),

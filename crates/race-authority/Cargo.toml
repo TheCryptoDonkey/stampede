@@ -10,7 +10,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 race-session = { path = "../race-session", default-features = false, features = ["authority"] }
-fray-session = { git = "https://github.com/forgesworn/fray", rev = "7943b249bebcb32c6e7d892dbd4f554a8715ca23", default-features = false, features = ["authority"] }
+fray-session = { git = "https://github.com/forgesworn/fray", rev = "13ca7c6eaa714a22fe414afda0549d9e215af397", default-features = false, features = ["authority"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wit-bindgen = "=0.62.0"
@@ -24,7 +24,7 @@ race-core = { path = "../race-core", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 bincode = { version = "1.3", optional = true }
-decented-net = { package = "fray-net", git = "https://github.com/forgesworn/fray", rev = "7943b249bebcb32c6e7d892dbd4f554a8715ca23", optional = true }
+decented-net = { package = "fray-net", git = "https://github.com/forgesworn/fray", rev = "13ca7c6eaa714a22fe414afda0549d9e215af397", optional = true }
 
 [dev-dependencies]
 sha2 = "0.10"

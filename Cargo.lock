@@ -1567,7 +1567,7 @@ dependencies = [
 [[package]]
 name = "fray-keep"
 version = "0.1.0"
-source = "git+https://github.com/forgesworn/fray?rev=7943b249bebcb32c6e7d892dbd4f554a8715ca23#7943b249bebcb32c6e7d892dbd4f554a8715ca23"
+source = "git+https://github.com/forgesworn/fray?rev=13ca7c6eaa714a22fe414afda0549d9e215af397#13ca7c6eaa714a22fe414afda0549d9e215af397"
 dependencies = [
  "serde",
  "serde_json",
@@ -1576,12 +1576,12 @@ dependencies = [
 [[package]]
 name = "fray-net"
 version = "0.1.0"
-source = "git+https://github.com/forgesworn/fray?rev=7943b249bebcb32c6e7d892dbd4f554a8715ca23#7943b249bebcb32c6e7d892dbd4f554a8715ca23"
+source = "git+https://github.com/forgesworn/fray?rev=13ca7c6eaa714a22fe414afda0549d9e215af397#13ca7c6eaa714a22fe414afda0549d9e215af397"
 dependencies = [
  "argon2",
  "bytes",
  "fray-keep",
- "fray-relays 0.1.0 (git+https://github.com/forgesworn/fray?rev=7943b249bebcb32c6e7d892dbd4f554a8715ca23)",
+ "fray-relays 0.1.0 (git+https://github.com/forgesworn/fray?rev=13ca7c6eaa714a22fe414afda0549d9e215af397)",
  "fray-session",
  "futures-util",
  "getrandom 0.3.4",
@@ -1627,7 +1627,7 @@ dependencies = [
 [[package]]
 name = "fray-relays"
 version = "0.1.0"
-source = "git+https://github.com/forgesworn/fray?rev=7943b249bebcb32c6e7d892dbd4f554a8715ca23#7943b249bebcb32c6e7d892dbd4f554a8715ca23"
+source = "git+https://github.com/forgesworn/fray?rev=13ca7c6eaa714a22fe414afda0549d9e215af397#13ca7c6eaa714a22fe414afda0549d9e215af397"
 dependencies = [
  "log",
 ]
@@ -1635,7 +1635,7 @@ dependencies = [
 [[package]]
 name = "fray-session"
 version = "0.1.0"
-source = "git+https://github.com/forgesworn/fray?rev=7943b249bebcb32c6e7d892dbd4f554a8715ca23#7943b249bebcb32c6e7d892dbd4f554a8715ca23"
+source = "git+https://github.com/forgesworn/fray?rev=13ca7c6eaa714a22fe414afda0549d9e215af397#13ca7c6eaa714a22fe414afda0549d9e215af397"
 dependencies = [
  "getrandom 0.3.4",
  "nostr",
@@ -4348,7 +4348,7 @@ dependencies = [
  "env_logger",
  "fray-keep",
  "fray-net",
- "fray-relays 0.1.0 (git+https://github.com/forgesworn/fray?rev=7943b249bebcb32c6e7d892dbd4f554a8715ca23)",
+ "fray-relays 0.1.0 (git+https://github.com/forgesworn/fray?rev=13ca7c6eaa714a22fe414afda0549d9e215af397)",
  "futures-util",
  "glam",
  "jni 0.21.1",
