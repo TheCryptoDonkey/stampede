@@ -1077,6 +1077,8 @@ fn a_full_or_started_room_is_not_retried() {
         (FailReason::NoAnswer, JoinStage::FindingHost, true),
         (FailReason::RelayUnreachable, JoinStage::Preparing, false),
         (FailReason::PunchFailed, JoinStage::Connecting, false),
+        (FailReason::NoLinkAnswer, JoinStage::Handshake, false),
+        (FailReason::Network("The connection timed out.".into()), JoinStage::Connecting, false),
     ] {
         let why = join_failure_text(&reason, stage, invite);
         assert!(crate::ui::screens::join::is_transient(&why), "{why}");

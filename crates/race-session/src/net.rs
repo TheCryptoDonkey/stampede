@@ -67,9 +67,14 @@ pub const INVITE_NOT_ADMITTED: &str = "The Keep didn't let us in. The invite may
 
 /// A failed join's text: the reason, then the stage in brackets.
 pub fn join_failure_text(reason: &FailReason, stage: JoinStage, invite: bool) -> String {
-    match reason {
-        FailReason::NoAnswer if invite => format!("{INVITE_NO_ANSWER} [{stage:?}]"),
-        FailReason::NotAdmitted if invite => format!("{INVITE_NOT_ADMITTED} [{stage:?}]"),
+    match (reason, stage, invite) {
+        (FailReason::NoAnswer, _, true) => format!("{INVITE_NO_ANSWER} [{stage:?}]"),
+        (FailReason::Network(detail), JoinStage::FindingHost, true)
+            if detail.starts_with("A relay rejected a join offer and no host answered.") =>
+        {
+            format!("{INVITE_NO_ANSWER} [{stage:?}]")
+        }
+        (FailReason::NotAdmitted, _, true) => format!("{INVITE_NOT_ADMITTED} [{stage:?}]"),
         _ => format!("{reason} [{stage:?}]"),
     }
 }
@@ -750,22 +755,29 @@ mod failure_text_tests {
     use super::*;
 
     #[test]
-    fn an_invite_join_that_gets_no_answer_never_says_code_not_found() {
+    fn invite_join_failures_use_keep_wording() {
         let no_answer = join_failure_text(&FailReason::NoAnswer, JoinStage::FindingHost, true);
         assert_eq!(no_answer, format!("{INVITE_NO_ANSWER} [FindingHost]"));
-        assert!(!no_answer.contains("Code"));
         let refused = join_failure_text(&FailReason::NotAdmitted, JoinStage::Connecting, true);
         assert_eq!(refused, format!("{INVITE_NOT_ADMITTED} [Connecting]"));
-        assert!(!refused.contains("code"));
-        // Other reasons, and every code join, keep Fray's words.
-        assert_eq!(join_failure_text(&FailReason::RoomFull, JoinStage::Connecting, true), format!("{} [Connecting]", FailReason::RoomFull));
+        let rejection = FailReason::Network("A relay rejected a join offer and no host answered. Check that both peers use a relay that accepts Fray room-code events.".into());
+        assert_eq!(join_failure_text(&rejection, JoinStage::FindingHost, true), no_answer);
+        assert_eq!(
+            join_failure_text(&rejection, JoinStage::FindingHost, false),
+            "Network problem: A relay rejected a join offer and no host answered. Check that both peers use a relay that accepts Fray room-code events. [FindingHost]"
+        );
+        assert_eq!(join_failure_text(&FailReason::RoomFull, JoinStage::Connecting, true), "Room full. [Connecting]");
+    }
+
+    #[test]
+    fn room_code_failures_keep_frays_wording() {
         assert_eq!(
             join_failure_text(&FailReason::NoAnswer, JoinStage::FindingHost, false),
-            format!("{} [FindingHost]", FailReason::NoAnswer)
+            "No host answered. Check the code, that the room is open and that both peers share a relay. [FindingHost]"
         );
         assert_eq!(
             join_failure_text(&FailReason::NotAdmitted, JoinStage::Connecting, false),
-            format!("{} [Connecting]", FailReason::NotAdmitted)
+            "The host didn't let us in (the code may be out of date). [Connecting]"
         );
     }
 }
