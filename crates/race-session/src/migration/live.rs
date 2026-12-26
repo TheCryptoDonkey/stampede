@@ -156,7 +156,7 @@ pub(super) fn own_approval(identity: &decented_net::Identity) -> Result<u64> {
     let until = decented_signet::verify_attestation(
         crate::net::APP_TAG,
         json.as_bytes(),
-        &identity.pubkey(),
+        &nostr::PublicKey::from_byte_array(identity.pubkey().to_bytes()),
         unix_now(),
     )
     .map_err(|_| Error::Unauthorized)?

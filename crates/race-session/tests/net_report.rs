@@ -20,7 +20,7 @@ const REPORT_SECONDS: u64 = 10;
 
 /// A runtime identity with a persona's approval, as the host needs to show.
 fn approved() -> Identity {
-    let persona = decented_net::Keys::generate();
+    let persona = nostr::Keys::generate();
     let runtime = Identity::ephemeral();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -29,7 +29,7 @@ fn approved() -> Identity {
     let event = decented_signet::attestation::unsigned_attestation(
         race_session::APP_TAG,
         &persona.public_key(),
-        &runtime.pubkey(),
+        &nostr::PublicKey::from_byte_array(runtime.pubkey().to_bytes()),
         now,
     )
     .sign_with_keys(&persona)

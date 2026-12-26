@@ -7,6 +7,14 @@ use std::time::{Duration, Instant};
 
 pub const APP_ID: &str = "stampede";
 
+// Signet Play 0.8 uses nostr 0.44, while Fray uses 0.45. Reuse the same
+// per-install runtime key without serialising it or touching the key file.
+fn signet_keys(identity: &Identity) -> nostr::Keys {
+    let key = nostr::SecretKey::from_slice(identity.keys().secret_key().as_secret_bytes())
+        .expect("a validated Fray runtime key");
+    nostr::Keys::new(key)
+}
+
 fn config(dir: &Path) -> SignetConfig {
     let mut cfg = SignetConfig::new(dir, APP_ID, "Stampede", Some("stampede://signin".into()));
     // A dependant's guardian has ten minutes to answer in My Signet.
@@ -42,7 +50,7 @@ impl Account {
 
     fn reload(&mut self) {
         match Identity::load_or_create(&self.dir) {
-            Ok(identity) => self.signet = Some(Signet::open(config(&self.dir), identity.keys().clone())),
+            Ok(identity) => self.signet = Some(Signet::open(config(&self.dir), signet_keys(&identity))),
             Err(reason) => { self.signet = None; self.message = format!("Couldn't open this device's account: {reason}"); }
         }
     }
@@ -171,7 +179,7 @@ impl Account {
 /// All real host/join paths check persisted approval again, before opening sockets.
 pub fn identity_for_online(dir: &Path) -> Result<Identity, String> {
     let identity = Identity::load_or_create(dir)?;
-    let signet = Signet::open(config(dir), identity.keys().clone());
+    let signet = Signet::open(config(dir), signet_keys(&identity));
     if !signet.is_signed_in() { return Err("Sign in with My Signet to play.".into()); }
     let attestation = signet.attestation_json().ok_or("Ask My Signet to approve online play first.")?;
     Ok(identity.with_attestation(attestation))
@@ -187,6 +195,12 @@ mod tests {
     use serde_json::{json, Value};
     use crate::platform::os::RecordingPlatform;
     use std::sync::Arc;
+
+    #[test]
+    fn signet_uses_the_transport_runtime_key() {
+        let id = Identity::ephemeral();
+        assert_eq!(signet_keys(&id).public_key().to_bytes(), id.pubkey().to_bytes());
+    }
 
     const RELAY: &str = "wss://stampede-test.invalid";
     fn field(link: &str, key: &str) -> String {
@@ -239,7 +253,7 @@ mod tests {
         let net = FakeNetwork::new();
         let mut cfg = config(&dir);
         cfg.relays = vec![RELAY.into()]; cfg.signin_relays = vec![RELAY.into()];
-        account.signet = Some(Signet::with_connector(cfg, identity.keys().clone(), Arc::new(net.clone())));
+        account.signet = Some(Signet::with_connector(cfg, signet_keys(&identity), Arc::new(net.clone())));
         let mut platform = RecordingPlatform::default();
         let persona = Keys::generate();
         account.sign_in();

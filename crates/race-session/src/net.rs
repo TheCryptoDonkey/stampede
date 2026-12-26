@@ -228,7 +228,7 @@ impl HostTransport for QuicHost {
                 HostEvent::Ready { .. } => self.ready = true,
                 HostEvent::Failed { reason } => self.failure = Some(reason),
                 HostEvent::PeerJoined { peer, path, pubkey, attestation, admitted_by, .. } => {
-                    let Ok(info) = verify_persona(attestation.as_deref(), &pubkey, now) else {
+                    let Ok(info) = verify_persona(attestation.as_deref(), &nostr::PublicKey::from_byte_array(pubkey.to_bytes()), now) else {
                         h.kick(peer);
                         continue;
                     };
@@ -664,7 +664,7 @@ impl ClientTransport for QuicClient {
                     PathKind::Relayed => LinkPath::Relayed,
                     PathKind::Virtual => LinkPath::Bluetooth,
                 });
-                match check_persona(attestation.as_deref(), &host_pubkey, unix_now()) {
+                match check_persona(attestation.as_deref(), &nostr::PublicKey::from_byte_array(host_pubkey.to_bytes()), unix_now()) {
                     Ok(until) => self.allowed_until = Some(until),
                     Err(_) => {
                         self.reject();

@@ -68,7 +68,7 @@ impl ClientTransport for ClientLink {
 }
 
 fn approved() -> Identity {
-    let persona = decented_net::Keys::generate();
+    let persona = nostr::Keys::generate();
     let runtime = Identity::ephemeral();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -77,7 +77,7 @@ fn approved() -> Identity {
     let event = decented_signet::attestation::unsigned_attestation(
         race_session::APP_TAG,
         &persona.public_key(),
-        &runtime.pubkey(),
+        &nostr::PublicKey::from_byte_array(runtime.pubkey().to_bytes()),
         now,
     )
     .sign_with_keys(&persona)
@@ -555,13 +555,13 @@ fn unix_now() -> u64 {
 // Real signed credentials and the unchanged verifier, without a fake UTC
 // parameter or a production test bypass. Mint near the end of the normal TTL.
 fn shortly_expiring(identity: &Identity) -> (Identity, u64) {
-    let persona = decented_net::Keys::generate();
+    let persona = nostr::Keys::generate();
     let until = unix_now() + 4;
     let from = until - decented_signet::attestation::VALIDITY_SECS;
     let event = decented_signet::attestation::unsigned_attestation(
         race_session::APP_TAG,
         &persona.public_key(),
-        &identity.pubkey(),
+        &nostr::PublicKey::from_byte_array(identity.pubkey().to_bytes()),
         from,
     )
     .sign_with_keys(&persona)
@@ -8752,8 +8752,8 @@ fn standby_signed(
     let digest = tagged(b"fray/migration/control/v1\0", body);
     receipt.signature = room.identities[0]
         .keys()
-        .sign_schnorr(&nostr::secp256k1::Message::from_digest(digest))
-        .serialize();
+        .sign_schnorr(digest)
+        .to_bytes();
     let forged = CertifiedOutput {
         receipt,
         ordinal: 0,

@@ -6,12 +6,12 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-fray-session = { git = "https://github.com/forgesworn/fray", rev = "13ca7c6eaa714a22fe414afda0549d9e215af397", default-features = false, features = ["authority"] }
+fray-session = { git = "https://github.com/forgesworn/fray", rev = "3ff3beec2f053b65ee0fc564b6cc2718c4a9fbe3", default-features = false, features = ["authority"] }
 nostr = { version = "=0.44.8", default-features = false, features = ["nip44"], optional = true }
 decented-signet = { git = "https://github.com/forgesworn/signet-play", rev = "76e3ce3e299e13248166544cd35a111c64a1313a", optional = true }
 race-core = { path = "../race-core" }
-decented-net = { package = "fray-net", git = "https://github.com/forgesworn/fray", rev = "13ca7c6eaa714a22fe414afda0549d9e215af397", optional = true }
-fray-keep = { git = "https://github.com/forgesworn/fray", rev = "13ca7c6eaa714a22fe414afda0549d9e215af397", optional = true }
+decented-net = { package = "fray-net", git = "https://github.com/forgesworn/fray", rev = "3ff3beec2f053b65ee0fc564b6cc2718c4a9fbe3", optional = true }
+fray-keep = { git = "https://github.com/forgesworn/fray", rev = "3ff3beec2f053b65ee0fc564b6cc2718c4a9fbe3", optional = true }
 bincode = "1.3"
 serde = { version = "1", features = ["derive"] }
 log = "0.4"
@@ -42,7 +42,7 @@ name = "headless"
 required-features = ["headless"]
 
 [dev-dependencies]
-fray-netlab = { git = "https://github.com/forgesworn/fray", rev = "13ca7c6eaa714a22fe414afda0549d9e215af397" }
+fray-netlab = { git = "https://github.com/forgesworn/fray", rev = "3ff3beec2f053b65ee0fc564b6cc2718c4a9fbe3" }
 # The owner smoke example (examples/k1d_owner_smoke.rs) makes its wraps with
 # nostr's own NIP-59 code, so it cross-checks the Keep's hand-written wrap.
 nostr = { version = "=0.44.8", default-features = false, features = ["std", "nip44", "nip59"] }

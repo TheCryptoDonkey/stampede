@@ -87,7 +87,7 @@ pub fn sign_identity(runtime: Identity, persona: &Keys) -> Result<Identity, Stri
     let event = decented_signet::attestation::unsigned_attestation(
         APP_TAG,
         &persona.public_key(),
-        &runtime.pubkey(),
+        &nostr::PublicKey::from_byte_array(runtime.pubkey().to_bytes()),
         unix_now(),
     )
     .sign_with_keys(persona)
@@ -126,7 +126,7 @@ pub fn host_keys(dir: &Path, identity: &Identity) -> Result<Keys, String> {
     let text = std::fs::read_to_string(dir.join(IDENTITY_FILE))
         .map_err(|e| format!("{IDENTITY_FILE} couldn't be read: {e}"))?;
     let keys = Keys::parse(text.trim()).map_err(|_| format!("{IDENTITY_FILE} couldn't be read: not a valid key"))?;
-    if keys.public_key() != identity.pubkey() {
+    if keys.public_key().to_bytes() != identity.pubkey().to_bytes() {
         return Err(format!("{IDENTITY_FILE} is not the key this Keep runs with"));
     }
     Ok(keys)
@@ -487,7 +487,7 @@ mod tests {
         assert_eq!(first.pubkey(), again.pubkey());
         // The same persona signs both, and the attestation is for this key.
         let persona = |id: &Identity| {
-            decented_signet::verify_attestation(APP_TAG, id.attestation().unwrap().as_bytes(), &id.pubkey(), unix_now())
+            decented_signet::verify_attestation(APP_TAG, id.attestation().unwrap().as_bytes(), &nostr::PublicKey::from_byte_array(id.pubkey().to_bytes()), unix_now())
                 .unwrap()
                 .persona
         };
@@ -786,7 +786,7 @@ mod tests {
         let dir = scratch("hostkey");
         let identity = persistent_test_identity(&dir).unwrap();
         let keys = host_keys(&dir, &identity).unwrap();
-        assert_eq!(keys.public_key(), identity.pubkey());
+        assert_eq!(keys.public_key().to_bytes(), identity.pubkey().to_bytes());
         let other = persistent_test_identity(&scratch("hostkey-other")).unwrap();
         assert!(host_keys(&dir, &other).unwrap_err().contains("not the key"));
         std::fs::write(dir.join(IDENTITY_FILE), "zz").unwrap();
